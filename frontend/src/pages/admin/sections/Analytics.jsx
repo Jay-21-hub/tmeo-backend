@@ -3,7 +3,7 @@ import PageHeader from '../../../components/ui/PageHeader'
 import api from '../../../services/api'
 import {
   BarChart2, TrendingUp, MapPin, Clock, RefreshCw, Activity, Shield, Users, Home, X,
-  Calendar, Tag, Award, Layers, ChevronDown, Filter, FileText, Truck, Download, DollarSign,
+  Calendar, Tag, Award, Layers, ChevronDown, Filter, FileText, Truck, DollarSign,
   Hourglass, Info,
 } from 'lucide-react'
 import {
@@ -17,7 +17,7 @@ import { ErrorState, EmptyState } from '../../../components/ui/States'
 import Alert from '../../../components/ui/Alert'
 import {
   ANALYTICS_PRESETS, STATUS_COLORS, CHART_PALETTE, YEAR_COLORS, THIS_YEAR, DEFAULT_VISIBLE,
-  YEAR_BREAKDOWN_OPTIONS, TREND_VIEW_OPTIONS, FILTER_LABELS, WEEKDAY_NAMES, AXIS_TICK, GRID_STROKE, peso, hourRange,
+  YEAR_BREAKDOWN_OPTIONS, TREND_VIEW_OPTIONS, WEEKDAY_NAMES, AXIS_TICK, GRID_STROKE, peso, hourRange,
 } from './analytics/analyticsConfig'
 import PeriodFilter from '../../../components/dashboard/PeriodFilter'
 import PeriodEmpty from '../../../components/dashboard/PeriodEmpty'
@@ -212,31 +212,6 @@ export default function Analytics({ scrollTo }) {
     setCompareYears(null)
     setYearCompareData(null)
     setSelectedBreakdowns([])
-  }
-
-  /* ── Export (now records the filters and scope it was generated with) ── */
-  const handleExportReport = () => {
-    if (!data) return
-    const rows = [['Metric', 'Value']]
-    const windowLabel = applied.range === 'all' ? 'All time' : `${applied.date_from} to ${applied.date_to}`
-    rows.push(['Period', windowLabel])
-    rows.push(['Scope', data.scope?.label || scope])
-    rows.push(['Filters', chips.length ? chips.map(c => `${FILTER_LABELS[c.key]}: ${c.label}`).join('; ') : 'None'])
-    rows.push(['Total Violations', data.total ?? 0])
-    rows.push(['Total Fines', data.total_penalty ?? 0])
-    rows.push(['Total Collected', data.total_collected ?? 0])
-    rows.push([])
-    rows.push(['Location', 'Violations', 'Total Fines'])
-    ;(data.location_ranking?.items || data.hotspots || []).forEach(h => rows.push([h.location, h.count, h.total_penalty ?? 0]))
-    const csv = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    const filePeriod = applied.range === 'all' ? 'all' : `${applied.date_from}_${applied.date_to}`
-    a.download = `tmeo-analytics-${filePeriod}.csv`
-    a.click()
-    URL.revokeObjectURL(url)
   }
 
   /* ── Derived data (aligned to backend field names) ── */
@@ -566,9 +541,6 @@ export default function Analytics({ scrollTo }) {
             style={{ border: compareYears ? '1.5px solid #7C3AED' : '1px solid var(--color-border)', background: compareYears ? '#7C3AED10' : 'var(--white)', color: compareYears ? '#7C3AED' : 'var(--slate-700)', whiteSpace: 'nowrap' }}
           >
             <Filter size={13} /> {compareYears ? compareYears.join(' vs ') : 'Year Comparison'} <ChevronDown size={13} />
-          </button>
-          <button className="btn btn-primary btn-sm" onClick={handleExportReport} style={{ whiteSpace: 'nowrap' }}>
-            <Download size={13} /> Export Report
           </button>
         </div>
       </div>

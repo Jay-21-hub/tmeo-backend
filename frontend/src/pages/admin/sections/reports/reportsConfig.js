@@ -62,6 +62,9 @@ export const REPORT_TYPES = [
   { id: 'vehicle_type', title: 'Violations by Vehicle Type', desc: 'Tickets and penalties by vehicle type.', icon: Truck, accent: '#7c3aed', iconBg: '#f5f3ff', filters: ['status'] },
 ]
 
+/** Mga report na laging nakikita. Ang iba ay nasa ilalim ng arrow (More reports). */
+export const PRIMARY_REPORT_IDS = ['enforcer', 'monthly', 'outstanding']
+
 export const STATUS_OPTIONS = [
   { value: 'pending', label: 'Pending' },
   { value: 'processing', label: 'Processing' },
