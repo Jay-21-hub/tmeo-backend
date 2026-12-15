@@ -1,0 +1,34 @@
+.ack-slip, .ack-slip * {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  color: black;
+  letter-spacing: normal;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-transform: none;
+}
+.ack-slip {
+  background: white;
+  font: 10pt/1.35 Arial, sans-serif;
+  padding: 3mm 4mm;
+  text-align: left;
+}
+.ack-slip header, .ack-slip footer, .ack-slip .ack-amount {
+  display: block;
+  text-align: center;
+  background: white;
+  position: static;
+}
+.ack-slip header, .ack-slip footer { font-size: 9pt; }
+.ack-slip h2 { font: bold 12pt/1.2 Arial, sans-serif; margin-top: 2mm; }
+.ack-slip section, .ack-slip footer {
+  margin-top: 2.5mm;
+  padding-top: 2.5mm;
+  border-top: .25mm dashed black;
+  break-inside: avoid;
+}
+.ack-slip section > div + div { margin-top: 1mm; }
+.ack-slip .ack-amount strong { display: block; font-size: 15pt; white-space: nowrap; }
+.ack-slip .ack-sign { padding-top: 4mm; display: block; }
+.ack-slip .ack-sign span { display: block; margin-top: 12mm; border-top: .25mm solid; font-size: 9pt; text-align: center; padding-top: 1mm; }

@@ -1,0 +1,25 @@
+.af-ack { font-size: 13px; line-height: 1.5; color: var(--slate-800); }
+.af-ack .af-section-head { flex-wrap: wrap; }
+.af-ack-status {
+  margin-left: auto; padding: 4px 10px; border-radius: 20px;
+  color: var(--blue-700); background: var(--blue-50); font-size: 12px; font-weight: 600;
+}
+.af-ack-status[data-confirmed="true"] { color: var(--success-600); background: var(--success-50, #edf9f2); }
+.af-ack-document {
+  display: flex; gap: 12px 32px; flex-wrap: wrap; background: var(--slate-50);
+  border-radius: 8px; padding: 12px 14px; overflow-wrap: anywhere;
+}
+.af-ack-document strong { display: block; font-size: 12px; color: var(--slate-600); }
+.af-ack-buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.af-ack fieldset { border: 0; padding: 0; margin: 18px 0 0; min-width: 0; }
+.af-ack legend { font-weight: 700; margin-bottom: 6px; }
+.af-ack label { display: flex; align-items: flex-start; gap: 10px; padding: 6px 0; }
+.af-ack input { width: 16px; height: 16px; flex: none; accent-color: var(--blue-600); margin: 2px 0 0; }
+.af-ack p, .af-ack fieldset:disabled { color: var(--slate-600); }
+.af-ack p { margin: 8px 0 12px; }
+.af-ack p[role="alert"] { color: var(--danger-600); }
+.af-ack .btn { white-space: normal; max-width: 100%; }
+@media (max-width: 520px) {
+  .af-ack-status { margin: 0; }
+  .af-ack-buttons .btn { flex: 1; }
+}

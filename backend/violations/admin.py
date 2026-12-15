@@ -18,8 +18,20 @@ class VehicleBrandModelAdmin(admin.ModelAdmin):
     list_filter   = ['category', 'is_active']
     search_fields = ['brand', 'model']
 
+class _ReadOnlyAdmin(admin.ModelAdmin):
+    """Financial and custody records: view only - no add, change or delete."""
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Violation)
-class ViolationAdmin(admin.ModelAdmin):
+class ViolationAdmin(_ReadOnlyAdmin):
     list_display  = ['id', 'ovr_number', 'source', 'violator_name', 'plate_number', 'penalty_amount', 'status', 'created_at']
     list_filter   = ['status', 'source']
     search_fields = ['violator_name', 'plate_number', 'license_number', 'ovr_number']
@@ -36,12 +48,12 @@ class ViolationAdmin(admin.ModelAdmin):
         return ro
 
 @admin.register(ViolationItem)
-class ViolationItemAdmin(admin.ModelAdmin):
+class ViolationItemAdmin(_ReadOnlyAdmin):
     list_display  = ['id', 'violation', 'violation_type']
     search_fields = ['violation__violator_name', 'violation_type__code']
 
 @admin.register(Assessment)
-class AssessmentAdmin(admin.ModelAdmin):
+class AssessmentAdmin(_ReadOnlyAdmin):
     list_display  = ['id', 'violation', 'or_number', 'amount_paid', 'received_by', 'date_paid', 'assessed_by']
     list_filter   = ['date_paid']
     search_fields = ['violation__violator_name', 'or_number', 'received_by']
@@ -51,18 +63,6 @@ class ViolationEvidenceAdmin(admin.ModelAdmin):
     list_display  = ['id', 'violation', 'captured_by', 'captured_at', 'server_received_at']
     list_filter   = ['captured_at']
     search_fields = ['violation__violator_name']
-
-
-class _ReadOnlyAdmin(admin.ModelAdmin):
-    """Custody ledger models: view only - no add, change or delete."""
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
 
 
 @admin.register(LicenseCustody)

@@ -178,7 +178,10 @@ class ArchiveExecuteView(APIView):
 
         already = getattr(batch, 'skipped_already_archived_count', 0)
         conflicts = getattr(batch, 'archive_conflict_count', 0)
+        held = getattr(batch, 'acknowledgment_hold_count', 0)
         notes = []
+        if held:
+            notes.append(f'{held} record(s) held for acknowledgment preservation.')
         if batch.skipped_in_progress_count:
             notes.append(f'{batch.skipped_in_progress_count} in-progress record(s) were left active.')
         if already:
@@ -208,10 +211,13 @@ class ArchiveExecuteView(APIView):
                 'skipped_in_progress_count': batch.skipped_in_progress_count,
                 'skipped_already_archived_count': already,
                 'archive_conflict_count': conflicts,
+                'acknowledgment_hold_count': held,
             },
             target_type='ArchiveBatch', target_id=batch.id,
         )
-        return Response(ArchiveBatchSerializer(batch).data, status=http_status.HTTP_201_CREATED)
+        data = ArchiveBatchSerializer(batch).data
+        data['acknowledgment_hold_count'] = held
+        return Response(data, status=http_status.HTTP_201_CREATED)
 
 
 class ArchiveYearsView(APIView):

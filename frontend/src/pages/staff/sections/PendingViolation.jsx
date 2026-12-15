@@ -64,7 +64,7 @@ function KpiCard({ label, value, sublabel, accent, icon, loading, index }) {
 /* ══════════════════════════════════════════════════════════════
    MAIN
 ══════════════════════════════════════════════════════════════ */
-export default function PendingViolation({ onNavigate }) {
+export default function PendingViolation({ onProcess }) {
   const { user: currentUser } = useAuth()
   const [violations, setViolations] = useState([])
   const [stats, setStats] = useState({ total_pending: 0, processing_count: 0, oldest_pending_days: 0, today_count: 0 })
@@ -136,27 +136,6 @@ export default function PendingViolation({ onNavigate }) {
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const paginated = violations
-
-  const handleProcess = async (v) => {
-    if (v.status === 'processing' && v.locked_by_id && v.locked_by_id !== currentUser?.id) return
-    if (v.status === 'processing' && v.locked_by_id === currentUser?.id) {
-      onNavigate && onNavigate('assessment', v)
-      return
-    }
-    try {
-      const res = await api.patch(`/api/violations/${v.id}/`, { status: 'processing' })
-      const updated = res.data
-      setViolations(prev => prev.map(x =>
-        x.id === v.id
-          ? { ...x, status: 'processing', locked_by_id: updated.locked_by_id ?? currentUser?.id, locked_by_name: updated.locked_by_name ?? currentUser?.full_name }
-          : x
-      ))
-      const merged = { ...v, ...updated, items: (updated.items && updated.items.length) ? updated.items : (v.items || []) }
-      onNavigate && onNavigate('assessment', merged)
-    } catch {
-      onNavigate && onNavigate('assessment', v)
-    }
-  }
 
   const fmt = (val) => val || '—'
   const fmtDate = (d) => {
@@ -274,7 +253,7 @@ export default function PendingViolation({ onNavigate }) {
                             </div>
                           ) : (
                             <button
-                              onClick={() => handleProcess(v)}
+                              onClick={() => onProcess(v)}
                               className={`btn btn-sm pv-act${isLockedByMe ? ' pv-act--resume' : ''}`}
                             >
                               {isLockedByMe ? <>Resume <ChevronRight size={13} /></> : <>Process <ChevronRight size={13} /></>}

@@ -10,13 +10,16 @@ import AssessmentTicketModal from './assessment/AssessmentTicketModal'
 import PaymentSuccessModal from './assessment/PaymentSuccessModal'
 import AssessmentDirectPrint from './assessment/AssessmentDirectPrint'
 import PrintConfirmModal from '../../../components/print/PrintConfirmModal'
+import useAcknowledgment from './assessment/useAcknowledgment'
+import AcknowledgmentReview from './assessment/AcknowledgmentReview'
+import { settlementDraft, confirmationPointer, rememberConfirmation, forgetConfirmation, readConfirmation, submitConfirmation, forget } from './assessment/assessmentSession'
 import usePrintConfirmation from '../../../components/print/usePrintConfirmation'
 import './assessment/assessmentFlow.css'
 import { buildReceiptTicket } from './assessment/receiptTicket'
 import { hasVehicleDetails } from '../../../utils/savedViolator'
 import { filterTypesByVehicle, pruneSelectedIds } from '../../../utils/violationTypeFilter'
 
-export default function AssessmentForm({ violationData = null, onSuccess }) {
+export default function AssessmentForm({ violationData = null, onSuccess, actorId, acknowledgmentEnabled = false }) {
   const toast = useToast()
   // Shared post-print confirmation for both print paths below (direct print and
   // the existing-ticket reprint). A print is recorded only after the print dialog
@@ -24,7 +27,10 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
   // nothing and leave the Print buttons available.
   const printConfirm = usePrintConfirmation()
   const currentUser = getUser()
-  const [step, setStep] = useState(1)
+  const ack = useAcknowledgment(violationData, actorId, acknowledgmentEnabled)
+  const walkIn = acknowledgmentEnabled && violationData?.source === 'staff_walk_in'
+  const original = walkIn ? null : violationData
+  const [step, setStep] = useState(acknowledgmentEnabled && violationData?.resumeReview ? 4 : 1)
   // Excel-imported historical record (Admin -> Reports -> Import). It has no
   // Enforcer and no OVR slip. Its data is locked like an Enforcer OVR, except
   // that Staff may complete the vehicle Brand / Model and the Remarks.
@@ -62,13 +68,23 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
   const [confirmModal, setConfirmModal] = useState(null)
   const [viewingTicketId, setViewingTicketId] = useState(null)
   // Server response of a successful Confirm Payment — drives the Paid state.
-  const [paidRecord, setPaidRecord] = useState(null)
+  const [paidRecord, setPaidRecord] = useState(violationData?.recoveredPayment ? violationData : null)
+  const [attestation, setAttestation] = useState({ reference: null, treasury: false, signed: false })
+  const [uncertain, setUncertain] = useState(() => acknowledgmentEnabled && !violationData?.recoveredPayment && !!confirmationPointer(actorId))
+  const confirmationLock = useRef(false)
+  const doc = ack.doc
+  const treasuryVerified = !!(paidRecord || (attestation.reference === doc?.reference && attestation.treasury))
+  const signedVerified = !!(paidRecord || (attestation.reference === doc?.reference && attestation.signed))
+  const setCheck = (field, value) => setAttestation(prev => ({
+    ...(prev.reference === doc?.reference ? prev : { treasury: false, signed: false }),
+    reference: doc?.reference, [field]: value,
+  }))
   // Direct native print job (replaces the custom print-preview modal).
   const [printJob, setPrintJob] = useState(null)
   // "Received by": optional pick from the Admin-managed Treasury Personnel list
   // (active only for Staff). Never free text, never the logged-in user.
   const [treasuryList, setTreasuryList] = useState([])
-  const [receivedById, setReceivedById] = useState('')
+  const [receivedById, setReceivedById] = useState(violationData?.slip?.received_by_personnel || '')
 
   useEffect(() => {
     api.get(API.TREASURY_PERSONNEL)
@@ -120,6 +136,14 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
         place_of_violation: violationData.location || violationData.place_of_violation || '',
         ovr_number: violationData.ovr_number || '',
         date: parsedDate,
+        ...(acknowledgmentEnabled && {
+          or_number: violationData.slip?.or_number || violationData.assessment?.or_number || '',
+          assessed_by: violationData.assessment?.assessed_by_name || violationData.assessed_by?.full_name || prev.assessed_by,
+          ...(violationData.date_issued && {
+            date: new Date(violationData.date_issued).toLocaleDateString('sv-SE', { timeZone: 'Asia/Manila' }),
+            time: new Date(violationData.date_issued).toLocaleTimeString('en-GB', { timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit' }),
+          }),
+        }),
         violation_id: violationData.id || violationData.violation_id || '',
       }))
       if (violationData.items?.length) {
@@ -135,7 +159,7 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
         })
       }
     }
-  }, [violationData])
+  }, [violationData, acknowledgmentEnabled])
 
   // Walk-in complaints only: the vehicle type decides which violations apply,
   // so when it changes any ticked violation that no longer applies is dropped.
@@ -143,29 +167,25 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
   // are the Enforcer's original, locked field record, even if one of them no
   // longer matches the vehicle type. Skipped until the list is loaded.
   useEffect(() => {
-    if (violationData || violationTypes.length === 0) return
+    if (original || violationTypes.length === 0) return
     // eslint-disable-next-line react-hooks/set-state-in-effect -- keeps the ticked violations in step with the chosen vehicle type
     setSelectedIds(prev => {
       const next = pruneSelectedIds(prev, violationTypes, form.vehicle_type)
       return next.length === prev.length ? prev : next
     })
-  }, [violationData, violationTypes, form.vehicle_type])
+  }, [original, violationTypes, form.vehicle_type])
 
   // For an existing Enforcer OVR the violations are locked, so the stored
   // (snapshotted) penalty is the amount — never re-priced from today's
   // ViolationType list. Walk-ins are priced live until the server stores
   // the snapshot; the server remains the authority either way.
-  const liveTotal = violationTypes.filter(vt => selectedIds.includes(vt.id)).reduce((sum, vt) => sum + Number(vt.penalty_amount), 0)
-  const totalPenalty = (violationData && violationData.penalty_amount != null)
-    ? Number(violationData.penalty_amount)
-    : liveTotal
-
+  const stored = acknowledgmentEnabled ? ack.prepared : violationData
   // Existing Enforcer OVR: each row shows the fine STORED on that violation
   // item (penalty_amount_snapshot), not today's ViolationType fine, so the
   // rows always add up to the stored total even after an admin edits a fine.
   // Falls back to the live fine when the server sends no snapshot.
   const snapshotByTypeId = new Map(
-    (violationData?.items || [])
+    (stored?.items || [])
       .filter(i => i.violation_type?.id != null && i.penalty_amount_snapshot != null
         // Imported items hold a 0 placeholder, not a real fine: skip it so the
         // violation falls back to its fine in the Violation Types list.
@@ -179,7 +199,15 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
   // Walk-in: offer only the violations that apply to the chosen vehicle type
   // (unassigned types and unresolvable vehicle types show all). Existing
   // Enforcer OVR: the full list is kept so its locked violations always show.
-  const offeredTypes = violationData ? violationTypes : filterTypesByVehicle(violationTypes, form.vehicle_type)
+  const liveTotal = displayTypes.filter(vt => selectedIds.includes(vt.id)).reduce((sum, vt) => sum + Number(vt.penalty_amount), 0)
+  const sameItems = stored?.items?.length === selectedIds.length && stored.items.every(i => selectedIds.includes(i.violation_type?.id))
+  const totalPenalty = stored?.penalty_amount != null && (original || sameItems)
+    ? Number(stored.penalty_amount) : liveTotal
+  const canConfirm = !!(doc?.status === 'current' && doc.print_confirmed && treasuryVerified && signedVerified && !ack.busy && !ack.error && !ack.blocked && !ack.preview && !paidRecord
+    && doc.or_number === form.or_number.trim()
+    && Number(doc.amount_received) === totalPenalty
+    && (doc.received_by_personnel ?? null) === (receivedById ? Number(receivedById) : null))
+  const offeredTypes = original ? violationTypes : filterTypesByVehicle(violationTypes, form.vehicle_type)
   const filtered = offeredTypes.filter(vt =>
     !vtSearch || vt.name.toLowerCase().includes(vtSearch.toLowerCase()) || vt.code.toLowerCase().includes(vtSearch.toLowerCase())
   )
@@ -230,6 +258,7 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
 
   const applyName = (person) => {
     if (!person) return
+    ack.discard()
     setForm(prev => ({
       ...prev,
       ...(person.violator_name ? { full_name: person.violator_name } : {}),
@@ -240,6 +269,7 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
 
   const applyVehicle = () => {
     if (!vehicleSaved) return
+    ack.discard()
     const saved = vehicleSaved
     setForm(prev => ({
       ...prev,
@@ -286,6 +316,7 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
   }
 
   const handleChange = (field, value) => {
+    if (form[field] !== value) ack.discard()
     setForm(prev => ({ ...prev, [field]: value }))
     setErrors(prev => ({ ...prev, [field]: undefined }))
   }
@@ -314,7 +345,7 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
     // physical OVR slip, so there's no OVR Number field to validate here
     // (business rules #6/#19: OVR # is manual, City-Hall-issued, and only
     // ever set by the Enforcer who issued it).
-    if (violationData && !f.ovr_number.trim()) e.ovr_number = 'Required'
+    if (original && !f.ovr_number.trim()) e.ovr_number = 'Required'
     return e
   }
 
@@ -342,6 +373,10 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
       const e = validateStep1(form)
       if (Object.keys(e).length) { setErrors(e); return }
     }
+    if (step === 3 && acknowledgmentEnabled && !form.or_number.trim()) {
+      setErrors({ or_number: 'Enter the Treasury official receipt number.' })
+      return
+    }
     if (step === 2) {
       const e = validateStep2(form)
       if (Object.keys(e).length) { setErrors(e); return }
@@ -350,7 +385,7 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
     setStep(s => s + 1)
   }
 
-  const violationId = form.violation_id || violationData?.id || null
+  const violationId = (acknowledgmentEnabled && ack.prepared?.id) || form.violation_id || violationData?.id || null
 
   // An existing Enforcer OVR (opened via Pending Violations → Process) means
   // violator/vehicle/violation-type data is the Enforcer's original field
@@ -359,7 +394,7 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
   // fully editable even after being saved once (violationId becomes set,
   // but violationData — the prop for an EXISTING Enforcer OVR — never does).
   // An imported record is the exception: Brand / Model / Remarks are saved.
-  const isEnforcerOVR = !!violationData && !isImported
+  const isEnforcerOVR = !!original && !isImported
 
   // Time is a free-text "HH:MM am/pm" field (see AssessmentFormSteps), not
   // a native <input type="time">, so it is parsed defensively. An invalid
@@ -483,6 +518,7 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
   })
 
   const resetForm = () => {
+    if (acknowledgmentEnabled) { forgetConfirmation(actorId); forget(actorId) }
     setForm({ full_name: '', address: '', license_number: '', plate_number: '', registration_number: '', vehicle_use: '', remarks: '', vehicle_type: '', vehicle_brand: '', vehicle_model: '', license_status: 'not_confiscated', confiscated_document_type: '', confiscated_document_name: '', confiscated_document_number: '', ovr_number: '', date: formatDate(), time: formatTime(), place_of_violation: '', or_number: '', assessed_by: currentUser, violation_id: '' })
     setSelectedIds([]); setVtSearch(''); setErrors({}); setSubmittedId(null); setRepeatInfo(null); setVehicleSaved(null); setNameSuggestions([]); setPaidRecord(null); setTicketModal(null); setPrintJob(null); setStep(1)
   }
@@ -517,7 +553,21 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
 
   // Step 3 action: no O.R./date validation — O.R. No. is optional and the
   // payment date is stamped by the server.
+  const generateSlip = () => {
+    let fields
+    if (isImported) fields = buildImportedFields()
+    else if (!original) fields = buildEditableFields()
+    else {
+      fields = form.license_status === 'not_confiscated' ? {} : {
+        license_status: form.license_status, ...buildConfiscationFields(),
+        ...(!original.license_number && form.license_status === 'confiscated' && { license_number: form.license_number }),
+      }
+    }
+    return ack.generate(fields, form.or_number, receivedById, totalPenalty)
+  }
+
   const handleConfirmPayment = () => {
+    if (acknowledgmentEnabled && !canConfirm) return
     setErrors({})
     setConfirmModal('paid')
   }
@@ -525,7 +575,73 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
   // CONFIRM PAYMENT — separate from printing. The server derives the
   // amount, the payment date (today, server time) and the assessor, and
   // does the whole payment in one transaction.
+  const recoverPayment = async () => {
+    if (confirmationLock.current) return
+    confirmationLock.current = true
+    setLoading('paid')
+    try {
+      const pointer = confirmationPointer(actorId)
+      if (!pointer || pointer.invalid) throw new Error('Invalid payment recovery information.')
+      const result = await readConfirmation(pointer.id, pointer.key)
+      if (result) {
+        setPaidRecord(result)
+        setUncertain(false)
+        toast.success('Payment recovered. The violation is now Paid.')
+      } else {
+        toast.danger('No completed payment was found. Verify and retry the same confirmation, or reload to check the original assessment.')
+      }
+    } catch { toast.danger('Payment outcome is still unknown. Do not create another assessment. Try checking again.') }
+    finally { confirmationLock.current = false; setLoading(false) }
+  }
+
+  const doGovernedPayment = async () => {
+    if (!canConfirm || confirmationLock.current) return
+    confirmationLock.current = true
+    setLoading('paid')
+    let pointer
+    try {
+      const existing = confirmationPointer(actorId)
+      if (existing && (existing.invalid || existing.id !== doc.violation_id || existing.reference !== doc.reference)) {
+        throw new Error('An earlier confirmation needs recovery.')
+      }
+      pointer = existing || { id: doc.violation_id, reference: doc.reference, key: crypto.randomUUID() }
+      const draft = settlementDraft(doc, treasuryVerified, signedVerified, pointer.key)
+      if (!draft) return
+      // Persist only identifiers, before sending the first request. A refresh or
+      // lost response can recover the same settlement, even after archival.
+      rememberConfirmation(actorId, pointer)
+      setUncertain(true)
+      let result = existing ? await readConfirmation(pointer.id, pointer.key) : null
+      if (!result) {
+        try { result = await submitConfirmation(pointer.id, draft) }
+        catch (error) {
+          // A server rejection is not a payment. Check the durable replay record
+          // first; a timeout or disconnect may have occurred after commit.
+          result = await readConfirmation(pointer.id, pointer.key)
+          if (!result) {
+            if ([400, 403, 409].includes(error.response?.status)) {
+              forgetConfirmation(actorId)
+              setUncertain(false)
+              setAttestation({ reference: null, treasury: false, signed: false })
+              ack.check()
+            }
+            throw error
+          }
+        }
+      }
+      setPaidRecord(result)
+      setUncertain(false)
+      setConfirmModal(null)
+      toast.success('Payment confirmed. The violation is now Paid.')
+      // Retain the replay pointer until staff finishes the paid screen.
+    } catch (error) {
+      setConfirmModal(null)
+      toast.danger(error.response?.data?.detail || error.response?.data?.error || 'Could not verify the payment result. Retry the same confirmation or reload to recover it. Do not start a new assessment.')
+    } finally { confirmationLock.current = false; setLoading(false) }
+  }
+
   const doConfirmPayment = async () => {
+    if (acknowledgmentEnabled) return doGovernedPayment()
     setLoading('paid')
     try {
       let targetId = violationId
@@ -573,8 +689,8 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
 
   const selectedViolationsForModal = displayTypes.filter(vt => selectedIds.includes(vt.id))
 
-  const goToStep = (n) => { setErrors({}); setStep(n) }
-  const selectedViolationsText = selectedViolationsForModal.map(v => v.name).join(', ')
+  const goToStep = (n) => { if (uncertain || paidRecord || confirmationLock.current) return; setErrors({}); setStep(n) }
+  const selectedViolationsText = (paidRecord?.items?.map(i => i.violation_type?.name).filter(Boolean) || selectedViolationsForModal.map(v => v.name)).join(', ')
 
   return (
     <div className="af-root">
@@ -597,7 +713,7 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
 
       {step === 1 && (
         <AssessmentStep1
-          form={form} errors={errors} lookupLoading={lookupLoading} repeatInfo={repeatInfo} violationData={violationData}
+          form={form} errors={errors} lookupLoading={lookupLoading} repeatInfo={repeatInfo} violationData={original}
           vehicleSaved={!!vehicleSaved}
           nameSuggestions={nameSuggestions}
           onUseVehicle={applyVehicle}
@@ -611,25 +727,32 @@ export default function AssessmentForm({ violationData = null, onSuccess }) {
         <AssessmentStep2
           form={form} errors={errors} violationTypes={displayTypes} grouped={grouped} selectedIds={selectedIds}
           vtSearch={vtSearch} loadingTypes={loadingTypes} totalPenalty={totalPenalty} formatCurrency={formatCurrency}
-          violationData={violationData}
+          violationData={original}
           onChange={handleChange}
-          onVtSearch={setVtSearch} onToggleId={toggleId}
+          onVtSearch={setVtSearch} onToggleId={id => { ack.discard(); toggleId(id) }}
           onBack={() => goToStep(1)} onNext={handleNextStep}
         />
       )}
       {step === 3 && (
-        <AssessmentStep3
-          form={form} errors={errors} violationData={violationData} totalPenalty={totalPenalty} formatCurrency={formatCurrency}
+        <AssessmentStep3 acknowledgmentEnabled={acknowledgmentEnabled}
+          form={form} errors={errors} violationData={original} totalPenalty={totalPenalty} formatCurrency={formatCurrency}
           onChange={handleChange} onBack={() => goToStep(2)} onNext={handleNextStep}
         />
       )}
       {step === 4 && (
         <AssessmentStep4
-          form={form} violationData={violationData} selectedTypes={selectedViolationsForModal}
+          form={form} violationData={original} selectedTypes={selectedViolationsForModal}
           totalPenalty={totalPenalty} formatCurrency={formatCurrency}
-          onBack={() => goToStep(3)} onEditStep={goToStep}
-          onConfirmPayment={handleConfirmPayment} loading={loading} paid={!!paidRecord}
-          treasuryList={treasuryList} receivedById={receivedById} onReceivedByChange={setReceivedById}
+          onBack={() => goToStep(3)} onEditStep={n => { if (!ack.busy && !uncertain) goToStep(n) }}
+          acknowledgment={acknowledgmentEnabled && (
+            <AcknowledgmentReview ack={ack} onGenerate={generateSlip} receipt={form.or_number}
+              treasury={treasuryVerified} signed={signedVerified} onTreasury={v => setCheck('treasury', v)}
+              onSigned={v => setCheck('signed', v)} paid={!!paidRecord} settlementBusy={!!loading || uncertain}
+              recovering={uncertain} onRecover={recoverPayment} confirming={!!loading} />
+          )}
+          onConfirmPayment={handleConfirmPayment} loading={loading || ack.busy} paid={!!paidRecord}
+          confirmationReady={canConfirm} freezeEdits={uncertain} paidDate={paidRecord?.assessment?.date_paid}
+          treasuryList={treasuryList} receivedById={receivedById} onReceivedByChange={value => { if (!uncertain && !paidRecord) { ack.discard(); setReceivedById(value) } }}
           receivedByRecorded={paidRecord?.assessment?.received_by || ''}
         />
       )}

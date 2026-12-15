@@ -24,7 +24,8 @@ from django.utils import timezone
 
 from accounts.identity import snapshot_fields
 
-from .models import Assessment
+from .models import Assessment, Violation
+from .acknowledgments import PaymentConflict
 
 
 def record_assessor(violation, user, *, when=None):
@@ -41,9 +42,17 @@ def record_assessor(violation, user, *, when=None):
     """
     when = when or timezone.now()
     with transaction.atomic():
+        # Never save a stale parent, including calls outside the REST serializer.
+        current = Violation.objects.select_for_update().get(pk=violation.pk)
+        if current.status == Violation.Status.PAID or current.updated_at != violation.updated_at:
+            raise PaymentConflict()
+        if current.locked_by_id and current.locked_by_id != user.pk:
+            raise PaymentConflict()
         violation.assessed_by = user
         violation.assessed_at = when
-        violation.save()
+        violation.save(update_fields=[
+            'status', 'assessment_notes', 'locked_by', 'assessed_by', 'assessed_at', 'updated_at',
+        ])
 
         assessment, _ = Assessment.objects.get_or_create(violation=violation)
         assessment.assessed_by = user

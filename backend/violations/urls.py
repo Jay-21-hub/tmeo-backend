@@ -1,4 +1,7 @@
 from django.urls import path
+from .acknowledgment_views import AcknowledgmentView, DocumentView, PrintEventView, InvalidateView
+from .assessment_preparation import PrepareAssessment
+from .acknowledgment_views import PaymentWorkflow
 from .views import (
     ViolationTypeListView, ViolationTypeDetailView,
     VehicleBrandModelListView, VehicleBrandModelDetailView,
@@ -21,6 +24,12 @@ from .custody_views import (
 )
 
 urlpatterns = [
+    path('payment-workflow/', PaymentWorkflow.as_view(), name='payment-workflow'),
+    path('assessment-preparation/<uuid:request_id>/', PrepareAssessment.as_view(), name='prepare-assessment'),
+    path('<int:pk>/acknowledgments/', AcknowledgmentView.as_view(), name='acknowledgments'),
+    path('<int:pk>/acknowledgments/<uuid:reference>/', DocumentView.as_view(), name='acknowledgment'),
+    path('<int:pk>/acknowledgments/<uuid:reference>/print-events/', PrintEventView.as_view(), name='ack-print'),
+    path('<int:pk>/acknowledgments/<uuid:reference>/invalidate/', InvalidateView.as_view(), name='ack-invalidate'),
     path('types/',                         ViolationTypeListView.as_view(),    name='violation-types'),
     path('types/<int:pk>/',                ViolationTypeDetailView.as_view(),  name='violation-type-detail'),
     path('treasury-personnel/',            TreasuryPersonnelListCreateView.as_view(), name='treasury-personnel'),

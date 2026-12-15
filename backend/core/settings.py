@@ -44,6 +44,19 @@ DEBUG = config('DEBUG', default=False, cast=bool)
 # Must default to OFF in production; the backend is the enforcement point,
 # not just the frontend button visibility.
 ARCHIVE_DELETE_ENABLED = config('ARCHIVE_DELETE_ENABLED', default=False, cast=bool)
+PAYMENT_ACKNOWLEDGMENTS_ENABLED = config('PAYMENT_ACKNOWLEDGMENTS_ENABLED', default=False, cast=bool)
+# Enable only after isolated PostgreSQL archive acceptance.
+PAYMENT_ACKNOWLEDGMENT_ARCHIVE_ENABLED = config('PAYMENT_ACKNOWLEDGMENT_ARCHIVE_ENABLED', default=False, cast=bool)
+
+# Assigned operational-area geofence (TASK-GEO-05). Default OFF in production.
+# Enable explicitly in dev/test via env or test_settings override.
+GEOFENCE_ASSIGNED_AREA_ENABLED = config('GEOFENCE_ASSIGNED_AREA_ENABLED', default=False, cast=bool)
+GEOFENCE_MAX_ACCURACY_M = _int_env('GEOFENCE_MAX_ACCURACY_M', 75)
+GEOFENCE_OUTSIDE_STREAK_REQUIRED = _int_env('GEOFENCE_OUTSIDE_STREAK_REQUIRED', 3)
+GEOFENCE_LOCATION_FRESHNESS_SECONDS = _int_env('GEOFENCE_LOCATION_FRESHNESS_SECONDS', 120)
+GEOFENCE_LOCATION_UNAVAILABLE_SECONDS = _int_env('GEOFENCE_LOCATION_UNAVAILABLE_SECONDS', 180)
+# Max gap between consecutive distinct readings that may count toward outside verification.
+GEOFENCE_VERIFICATION_MAX_GAP_SECONDS = _int_env('GEOFENCE_VERIFICATION_MAX_GAP_SECONDS', 180)
 
 ALLOWED_HOSTS_ENV = config('ALLOWED_HOSTS', default='')
 ALLOWED_HOSTS = (

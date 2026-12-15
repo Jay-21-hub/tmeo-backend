@@ -1,0 +1,39 @@
+.ack-preview {
+  margin: auto;
+  border: none;
+  padding: 0;
+  border-radius: 14px;
+  width: min(440px, 96vw);
+  max-height: 94dvh;
+  background: #fff;
+  color: #17273a;
+  font: 15px/1.4 system-ui, sans-serif;
+  box-shadow: 0 20px 60px #11223835;
+}
+.ack-preview::backdrop { background: #15253899; }
+.ack-toolbar, .ack-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px;
+  flex-wrap: wrap;
+}
+.ack-actions { justify-content: center; }
+.ack-actions p { margin: 0; width: 100%; text-align: center; }
+.ack-actions [role=alert] { color: #a32424; }
+.ack-preview button, .ack-preview select {
+  padding: 9px 13px;
+  background: white;
+  color: inherit;
+  border: 1px solid #c5ced7;
+  border-radius: 7px;
+  cursor: pointer;
+  font: inherit;
+}
+.ack-preview .ack-primary { background: #114879; color: white; border-color: #114879; }
+.ack-preview button:hover { border-color: #114879; }
+.ack-preview button:disabled { opacity: .55; cursor: wait; }
+.ack-paper { padding: 20px 8px; background: #edf1f5; overflow: auto; max-height: 65dvh; }
+.ack-paper .ack-slip { margin: auto; box-shadow: 0 2px 10px #11223820; }
+@media print { .ack-preview, .ack-preview::backdrop { display: none !important; } }

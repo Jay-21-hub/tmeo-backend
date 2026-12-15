@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect, useRef, useEffectEvent } from 'react'
 import useAuth from '../../hooks/useAuth'
 import AppShell, { AppShellLoading } from '../../components/layout/AppShell'
 import AssessmentDashboard from './sections/AssessmentDashboard'
@@ -6,7 +6,8 @@ import PendingViolation from './sections/PendingViolation'
 import AssessmentForm from './sections/AssessmentForm'
 import DigitalTickets from './sections/DigitalTickets'
 import ConfiscatedLicenses from '../shared/confiscated-licenses/ConfiscatedLicenses'
-import api from '../../services/api'
+import { useToast } from '../../context/useToast'
+import { paymentWorkflow, openAssessment, recoverAssessment, remember, forget, confirmationPointer } from './sections/assessment/assessmentSession'
 import { EmptyState } from '../../components/ui/States'
 import { Construction } from 'lucide-react'
 
@@ -17,34 +18,58 @@ const PAGE_TITLES = {
 
 export default function StaffDashboard() {
   const { user, logout, loading, updateUser } = useAuth('staff')
-  const currentUser = user
+  const toast = useToast()
   const [page, setPage] = useState('dashboard')
   const [selectedViolation, setSelectedViolation] = useState(null)
+  const [workflowState, setWorkflowState] = useState(null)
+
+  const navigation = useRef(0)
+  const opening = useRef(false)
+  const actor = user?.id
+  const workflow = workflowState && workflowState.actor === actor ? workflowState.enabled : null
+  const workflowError = !!(workflowState && workflowState.actor === actor && workflowState.error)
+
+  useEffect(() => {
+    if (!actor || loading) return
+    let active = true
+    paymentWorkflow().then(value => { if (active) setWorkflowState({ actor, enabled: value, error: false }) })
+      .catch(() => { if (active) setWorkflowState({ actor, enabled: null, error: true }) })
+    return () => { active = false }
+  }, [actor, loading])
+
+  const recoveryError = useEffectEvent(() => toast.danger('Could not resume the assessment. Check Pending Violations before starting another.'))
+  useEffect(() => {
+    if (workflow !== true || !actor || loading) return
+    const seq = navigation.current
+    let active = true
+    recoverAssessment(actor).then(ticket => {
+      if (!active || !ticket || seq !== navigation.current) return
+      remember(actor, { id: ticket.id })
+      setSelectedViolation(ticket)
+      setPage('assessment')
+    }).catch(() => {
+      if (active && seq === navigation.current) recoveryError()
+    })
+    return () => { active = false }
+  }, [actor, loading, workflow])
 
   if (!user || loading) return <AppShellLoading role="staff" />
 
-  const handleProcess = async (v) => {
-    // Already locked by someone else — don't navigate
-    if (v.status === 'processing' && v.locked_by_id && v.locked_by_id !== currentUser?.id) {
-      return
-    }
-    // Already locked by me — just navigate
-    if (v.status === 'processing' && v.locked_by_id === currentUser?.id) {
-      setSelectedViolation(v)
-      setPage('assessment')
-      return
-    }
+  const handleProcess = async item => {
+    if (opening.current) return
+    if (workflow === null) { toast.danger('Payment workflow unavailable. Reload and check configuration.'); return }
+    if (confirmationPointer(actor)) { toast.danger('Resume the outstanding confirmation before starting another assessment. Reload the page.'); return }
+    opening.current = true
+    const seq = ++navigation.current
     try {
-      const res = await api.patch(`/api/violations/${v.id}/`, { status: 'processing' })
-      setSelectedViolation({
-        ...v,
-        ...res.data,
-        items: (res.data.items && res.data.items.length) ? res.data.items : (v.items || []),
-      })
+      const ticket = await openAssessment(actor, item, workflow)
+      if (seq !== navigation.current) return
+      if (workflow) remember(actor, { id: ticket.id })
+      setSelectedViolation(ticket)
+      setPage('assessment')
     } catch {
-      setSelectedViolation(v)
-    }
-    setPage('assessment')
+      toast.danger('Could not verify processing ownership. Refresh the queue and check the ticket status.')
+    } finally { opening.current = false }
   }
 
   // Sidebar navigation (as opposed to Pending Violations → Process) always
@@ -54,6 +79,10 @@ export default function StaffDashboard() {
   // selectedViolation itself and navigates directly via setPage, so it is
   // NOT affected by this reset.
   const handleSidebarNav = (p) => {
+    navigation.current++
+    if (workflow && page === 'assessment' && p === page) return
+    if (confirmationPointer(actor)) { toast.danger('Complete or recover the outstanding payment before leaving the assessment.'); return }
+    if (workflow) forget(actor)
     if (p === 'assessment') setSelectedViolation(null)
     setPage(p)
   }
@@ -63,8 +92,9 @@ export default function StaffDashboard() {
       case 'dashboard':
         return <AssessmentDashboard user={user} onProcess={handleProcess} onNavigate={handleSidebarNav} />
       case 'pending':
-        return <PendingViolation onNavigate={(section, v) => { setSelectedViolation(v); setPage(section) }} />
+        return <PendingViolation onProcess={handleProcess} />
       case 'assessment':
+        if (workflow === null) return <EmptyState icon={Construction} title="Payment workflow unavailable" message={workflowError ? 'Frontend and server settings could not be verified. Reload after checking the configuration.' : 'Checking the server payment configuration…'} />
         // ONE Assessment Form for both cases:
         //  - selectedViolation set (via Pending Violations → Process) → pre-filled from the Enforcer's OVR
         //  - selectedViolation null (direct sidebar nav) → blank, Staff enters everything manually
@@ -72,6 +102,8 @@ export default function StaffDashboard() {
         // present or null to decide what's read-only (OVR Number) vs shown.
         return (
           <AssessmentForm
+            key={selectedViolation?.id ?? 'new'}
+            actorId={actor} acknowledgmentEnabled={workflow}
             violationData={selectedViolation}
             onSuccess={() => { setSelectedViolation(null); setPage('dashboard') }}
           />

@@ -1,11 +1,12 @@
 import json
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import connection, transaction
 from django.db.models import Count
 from django.utils import timezone
 
-from violations.models import Violation
+from violations.models import PaymentAcknowledgment, Violation
 from .historical import (
     active_identity_matches, archived_identity, manila_year,
 )
@@ -160,6 +161,15 @@ def _is_in_progress(v):
     return v.status in IN_PROGRESS_STATUSES or v.locked_by_id is not None
 
 
+def _acknowledgment_holds():
+    # Keep the PAY-02 safety hold until the relinking rollout is authorized.
+    # Even then, a nonterminal document must not be stranded in an archive.
+    docs = PaymentAcknowledgment.objects.filter(violation__isnull=False)
+    if settings.PAYMENT_ACKNOWLEDGMENT_ARCHIVE_ENABLED:
+        docs = docs.filter(invalidated_at=None, consumed_at=None)
+    return set(docs.values_list('violation_id', flat=True).distinct())
+
+
 def get_archive_preview():
     """
     Read-only summary used by the confirmation dialog (PART 21) — how many
@@ -173,6 +183,8 @@ def get_archive_preview():
     """
     active_count = Violation.objects.count()
     in_progress_count = 0
+    held = _acknowledgment_holds()
+    held_count = 0
     year_breakdown = {}
     candidates = []   # (id, created_at, date_issued) of records not in progress
     for v in Violation.objects.only(
@@ -180,7 +192,7 @@ def get_archive_preview():
         year = manila_year(v.date_issued) if v.date_issued else 0
         bucket = year_breakdown.setdefault(
             year, {'settled': 0, 'unsettled': 0, 'total': 0, 'in_progress': 0,
-                   'already_archived': 0, 'conflict': 0}
+                   'already_archived': 0, 'conflict': 0, 'acknowledgment_hold': 0}
         )
         bucket['total'] += 1
         if v.status == 'paid':
@@ -190,6 +202,9 @@ def get_archive_preview():
         if _is_in_progress(v):
             bucket['in_progress'] += 1
             in_progress_count += 1
+        elif v.pk in held:
+            held_count += 1
+            bucket['acknowledgment_hold'] += 1
         else:
             candidates.append((v.id, v.created_at, v.date_issued, year))
 
@@ -209,7 +224,8 @@ def get_archive_preview():
             year_breakdown[year]['conflict'] += 1
     return {
         'active_count': active_count,
-        'eligible_count': active_count - in_progress_count - already_archived - conflicts,
+        'eligible_count': active_count - in_progress_count - already_archived - conflicts - held_count,
+        'acknowledgment_hold_count': held_count,
         'in_progress_count': in_progress_count,
         'already_archived_active_count': already_archived,
         'archive_conflict_count': conflicts,
@@ -354,6 +370,42 @@ def _relink_evidence(eligible, batch):
     return expected
 
 
+def _acknowledgment_history(ids):
+    from violations.models import AcknowledgmentPrintEvent, AcknowledgmentRequest, PaymentConfirmation
+    return [
+        list(model.objects.filter(acknowledgment_id__in=ids).order_by('pk').values())
+        for model in (AcknowledgmentRequest, AcknowledgmentPrintEvent, PaymentConfirmation)
+    ]
+
+
+def _relink_acknowledgments(eligible, batch):
+    targets = dict(ArchivedViolation.objects.filter(batch=batch).values_list('original_violation_id', 'pk'))
+    rows = PaymentAcknowledgment.objects.select_for_update().filter(
+        violation_id__in=[v.pk for v in eligible]).order_by('pk')
+    expected = {row['id']: row for row in rows.values()}
+    if not expected:
+        return {}, []
+    history = _acknowledgment_history(expected.keys())
+    for row in expected.values():
+        original = row['violation_id']
+        if original != row['original_violation_id'] or original not in targets:
+            raise ArchiveReconciliationError('Invalid acknowledgment archive target.')
+        row.update(violation_id=None, archived_violation_id=targets[original])
+        moved = PaymentAcknowledgment._base_manager.filter(
+            pk=row['id'], violation_id=original, archived_violation_id=None,
+        ).update(violation_id=None, archived_violation_id=targets[original])
+        if moved != 1:
+            raise ArchiveReconciliationError('Acknowledgment relink failed.')
+    return expected, history
+
+
+def _verify_acknowledgments(batch, expected, history):
+    rows = PaymentAcknowledgment.objects.filter(archived_violation__batch=batch).values()
+    if {row['id']: row for row in rows} != expected or (
+            expected and _acknowledgment_history(expected.keys()) != history):
+        raise ArchiveReconciliationError('Acknowledgment history verification failed.')
+
+
 def _relink_custody(eligible, batch):
     """Relink custody rows of eligible violations to their snapshots.
 
@@ -491,8 +543,10 @@ def run_archive(user):
     this decision — a fully-assessed record with settlement still pending
     is eligible; a record staff hasn't finished assessing is not.
 
-    The returned batch carries two NON-persisted counters (no migration):
-    ``skipped_already_archived_count`` and ``archive_conflict_count``.
+    After excluding in-progress rows, hold acknowledgment-bearing tickets
+    until relinking is enabled; always hold nonterminal documents. The returned batch carries
+    three non-persisted counters: acknowledgment_hold_count,
+    skipped_already_archived_count and archive_conflict_count.
     """
     with transaction.atomic():
         _acquire_archive_lock()
@@ -517,6 +571,7 @@ def _run_archive_locked(user):
     )
     batch.skipped_already_archived_count = 0
     batch.archive_conflict_count = 0
+    batch.acknowledgment_hold_count = 0
 
     if active_count_before == 0:
         # Nothing to archive — not an error, just a no-op success.
@@ -527,6 +582,9 @@ def _run_archive_locked(user):
 
     candidates = [v for v in active_all if not _is_in_progress(v)]
     skipped_in_progress_count = active_count_before - len(candidates)
+    held = _acknowledgment_holds()
+    batch.acknowledgment_hold_count = sum(v.pk in held for v in candidates)
+    candidates = [v for v in candidates if v.pk not in held]
 
     # ── idempotency / conflict detection ────────────────────────────────
     existing = _find_existing_archives([v.id for v in candidates])
@@ -542,7 +600,7 @@ def _run_archive_locked(user):
             batch.archive_conflict_count += 1           # same id, different violation
 
     if not eligible:
-        # Everything left is in progress / already archived / conflicting —
+        # Everything left is in progress / held / already archived / conflicting —
         # nothing is safe to move, but that's a valid outcome, not an error.
         batch.status = ArchiveBatch.Status.SUCCESS
         batch.archived_count = 0
@@ -619,6 +677,8 @@ def _run_archive_locked(user):
             f"License custody relink verification failed: {'; '.join(problems)} (batch #{batch.id})."
         )
 
+    documents, history = _relink_acknowledgments(eligible, batch)
+    _verify_acknowledgments(batch, documents, history)
     # Reconciliation passed — clear only the records we actually archived.
     # In-progress, already-archived and conflicting records were never touched.
     _total_deleted, per_model = Violation.objects.filter(id__in=eligible_ids).delete()
@@ -639,6 +699,7 @@ def _run_archive_locked(user):
         )
 
     batch.status = ArchiveBatch.Status.SUCCESS
+    _verify_acknowledgments(batch, documents, history)
     batch.archived_count = len(written)
     batch.skipped_in_progress_count = skipped_in_progress_count
     batch.save(update_fields=['status', 'archived_count', 'skipped_in_progress_count'])

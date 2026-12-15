@@ -40,6 +40,9 @@ from accounts.identity import (
 from .views_sse import broadcast_lock_event
 from .fine_history import record_fine_change, record_initial_fine
 from .attribution import record_payment_confirmer
+from .acknowledgments import (
+    PaymentConflict, authoritative_penalty, invalidate_if_changed, locked_for_edit, require_owner,
+)
 # REQUIREMENT #8 (Analytics Year Comparison): a settled violation is moved
 # out of this app's own Violation table once archived (REQUIREMENT #2) and
 # only continues to exist as an ArchivedViolation row in database_management.
@@ -403,11 +406,14 @@ class ViolationCreateView(generics.CreateAPIView):
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
+    @transaction.atomic
     def perform_create(self, serializer):
         # Enforcer-issued OVR: the authenticated Enforcer is the filer.
         # Staff walk-in complaint: there is NO Enforcer on this record —
         # never fabricate one just to satisfy the normal OVR relationship.
         source = serializer.validated_data.get('source', Violation.Source.ENFORCER_OVR)
+        if serializer.validated_data.get('status') == Violation.Status.PROCESSING:
+            serializer.validated_data['locked_by'] = self.request.user
         if source == Violation.Source.STAFF_WALK_IN:
             # No apprehending Enforcer: FK and every enforcer_* snapshot stay
             # at their defaults (NULL / source='unknown').
@@ -1279,6 +1285,7 @@ class ViolationDetailView(generics.RetrieveUpdateDestroyAPIView):
                 })
         return super().update(request, *args, **kwargs)
 
+    @transaction.atomic
     def perform_update(self, serializer):
         before = snapshot(
             serializer.instance,
@@ -1291,24 +1298,12 @@ class ViolationDetailView(generics.RetrieveUpdateDestroyAPIView):
         )
 
         new_status = serializer.validated_data.get('status')
-        if new_status == 'processing':
-            Violation.objects.filter(pk=violation.pk).update(locked_by=self.request.user)
-            violation.locked_by = self.request.user
-            broadcast_lock_event(
-                violation_id=violation.pk,
-                status='processing',
-                locked_by_id=self.request.user.pk,
-                locked_by_name=self.request.user.full_name,
-            )
-        elif new_status == 'paid':
-            Violation.objects.filter(pk=violation.pk).update(locked_by=None)
-            violation.locked_by = None
-            broadcast_lock_event(
-                violation_id=violation.pk,
-                status=new_status,
-                locked_by_id=None,
-                locked_by_name=None,
-            )
+        if new_status:
+            transaction.on_commit(lambda: broadcast_lock_event(
+                violation_id=violation.pk, status=violation.status,
+                locked_by_id=violation.locked_by_id,
+                locked_by_name=violation.locked_by.full_name if violation.locked_by_id else None,
+            ))
 
         log_action(
             user        = self.request.user,
@@ -1334,7 +1329,11 @@ class ViolationDetailView(generics.RetrieveUpdateDestroyAPIView):
             },
         )
 
+    @transaction.atomic
     def perform_destroy(self, instance):
+        instance = locked_for_edit(instance, self.request.user)
+        if instance.payment_acknowledgments.exists():
+            raise PaymentConflict('This violation has protected acknowledgment history.')
         if instance.status == 'paid':
             from rest_framework.exceptions import ValidationError
             raise ValidationError(
@@ -1385,20 +1384,22 @@ class AssessmentView(generics.UpdateAPIView):
     def get_queryset(self):
         return Violation.objects.filter(status__in=['pending', 'processing'])
 
+    def put(self, request, *args, **kwargs):
+        return self.patch(request, *args, **kwargs)
+
+    @transaction.atomic
     def patch(self, request, *args, **kwargs):
         violation = self.get_object()
         before = snapshot(violation, ('status', 'penalty_amount', 'remarks'))
         serializer = self.get_serializer(violation, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
-        violation.refresh_from_db()  # ← i-add ito
+        violation = serializer.save()
         after = snapshot(violation, ('status', 'penalty_amount', 'remarks'))
-        broadcast_lock_event(
-            violation_id=violation.pk,
-            status=violation.status,
-            locked_by_id=None,
-            locked_by_name=None,
-        )
+        transaction.on_commit(lambda: broadcast_lock_event(
+            violation_id=violation.pk, status=violation.status,
+            locked_by_id=violation.locked_by_id,
+            locked_by_name=violation.locked_by.full_name if violation.locked_by_id else None,
+        ))
         # Notify admin
         try:
             from notifications.models import Notification
@@ -1447,23 +1448,6 @@ class AssessmentView(generics.UpdateAPIView):
 
 # ─── Generate Ticket payload (Staff) — READ ONLY ─────────────────────────────
 
-def authoritative_penalty(violation):
-    """
-    The authoritative assessed penalty, derived on the server only.
-
-    - Normal records: the sum of the ViolationItem penalty SNAPSHOTS taken
-      when each item was created (never today's ViolationType price).
-    - Imported historical records (and any record without items): their
-      ticket-level `penalty_amount` is the only authoritative figure.
-    """
-    from decimal import Decimal
-    if violation.source != Violation.Source.IMPORTED:
-        items = list(violation.items.all())
-        if items:
-            return sum((i.penalty_amount_snapshot for i in items), Decimal('0'))
-    return violation.penalty_amount or Decimal('0')
-
-
 class GenerateTicketView(APIView):
     """POST /violations/<pk>/generate-ticket/ — returns the printable payload
     of an EXISTING record. It creates/changes nothing and writes no audit
@@ -1492,21 +1476,31 @@ class GenerateTicketView(APIView):
 # ─── Confirm Payment (Staff) ──────────────────────────────────────────────────
 
 class ConfirmPaymentView(APIView):
-    """
-    POST /violations/<pk>/confirm-payment/ — the ONLY operation that can move
-    a violation processing -> paid.
-
-    Body: { "or_number": "<optional>" } — nothing else is read. Amount Paid,
-    Date Paid, Assessed By and the penalty are all derived on the server;
-    Received By is set ONLY from an active Treasury Personnel pick-list entry
-    (`received_by_personnel` id); never from free text or the caller. If none
-    is chosen it stays blank (Treasury signs by hand on the printed form). Everything happens in ONE transaction, so a failure anywhere
-    leaves the violation exactly as it was (still processing, no partial
-    Assessment/payment data). Printing is a separate action.
-    """
+    """One financial write path for legacy and acknowledgment-governed payments."""
     permission_classes = [IsAdminOrStaff]
 
+    @transaction.atomic
+    def get(self, request, pk):
+        from .settlement import parse_uuid, replay
+        from .acknowledgments import _actor
+        from django.conf import settings
+        if not settings.PAYMENT_ACKNOWLEDGMENTS_ENABLED:
+            return Response(status=404)
+        if pk > 2**63 - 1:
+            return Response(status=404)
+        data = replay(_actor(request.user), pk, parse_uuid(request.query_params.get('request_id')))
+        return Response(data, status=200 if data else 404, headers={'Cache-Control': 'private, no-store'})
+
     def post(self, request, pk):
+        from django.conf import settings
+        from .settlement import Settlement
+        if pk > 2**63 - 1:
+            return Response(status=404)
+        if not isinstance(request.data, dict):
+            return Response({'error': 'Invalid payment request.'}, status=400)
+        governed = settings.PAYMENT_ACKNOWLEDGMENTS_ENABLED
+        if not governed and 'acknowledgment' in request.data:
+            raise PaymentConflict('Acknowledgment settlement is disabled.')
         or_number = request.data.get('or_number', '')
         if or_number is None:
             or_number = ''
@@ -1521,18 +1515,13 @@ class ConfirmPaymentView(APIView):
         # used. Absent/blank = nobody chosen (printed blank for hand signature).
         personnel = None
         raw_personnel = request.data.get('received_by_personnel')
-        if raw_personnel not in (None, ''):
-            try:
-                personnel = TreasuryPersonnel.objects.get(pk=int(raw_personnel))
-            except (TypeError, ValueError, TreasuryPersonnel.DoesNotExist):
-                return Response({'received_by_personnel': 'Choose a valid Treasury Personnel.'}, status=400)
-            if not personnel.is_active:
-                return Response(
-                    {'received_by_personnel': 'This Treasury Personnel is inactive and cannot be chosen.'},
-                    status=400,
-                )
-
+        if governed and raw_personnel is not None and (
+                type(raw_personnel) is not int or not 0 < raw_personnel < 2**63):
+            return Response({'error': 'Invalid Treasury selection.'}, status=400)
         with transaction.atomic():
+            settlement = Settlement(request, pk) if governed else None
+            if settlement and settlement.result is not None:
+                return Response(settlement.result)
             try:
                 violation = (
                     Violation.objects.select_for_update()
@@ -1552,6 +1541,18 @@ class ConfirmPaymentView(APIView):
                     status=400,
                 )
 
+            require_owner(violation, request.user)
+            if raw_personnel not in (None, ''):
+                try:
+                    personnel = TreasuryPersonnel.objects.select_for_update().get(pk=int(raw_personnel))
+                except (TypeError, ValueError, OverflowError, TreasuryPersonnel.DoesNotExist):
+                    return Response({'received_by_personnel': 'Choose a valid Treasury Personnel.'}, status=400)
+                if not personnel.is_active:
+                    return Response(
+                        {'received_by_personnel': 'This Treasury Personnel is inactive and cannot be chosen.'},
+                        status=400,
+                    )
+
             amount = authoritative_penalty(violation)
             if amount <= 0:
                 return Response(
@@ -1559,10 +1560,16 @@ class ConfirmPaymentView(APIView):
                     status=400,
                 )
 
+            if settlement:
+                settlement.verify(violation, amount, personnel)
             paid_on = timezone.localdate()       # server date, Asia/Manila
             now = timezone.now()
 
-            assessment, _ = Assessment.objects.get_or_create(violation=violation)
+            assessment, _ = Assessment.objects.select_for_update().get_or_create(violation=violation)
+            if settlement:
+                if assessment.date_paid or assessment.payment_confirmed_at or assessment.amount_paid:
+                    raise PaymentConflict('Existing financial record requires review.')
+                settlement.consume(now)
             assessment.penalty      = amount
             assessment.amount_paid  = amount
             assessment.date_paid    = paid_on
@@ -1590,6 +1597,8 @@ class ConfirmPaymentView(APIView):
             violation.status         = Violation.Status.PAID
             violation.locked_by      = None
             violation.save()
+            if not settlement:
+                invalidate_if_changed(violation, request.user, request)
 
             log_action(
                 user        = request.user,
@@ -1605,6 +1614,8 @@ class ConfirmPaymentView(APIView):
                 changes     = {'status': {'before': 'processing', 'after': 'paid'}},
                 details     = {
                     'event':        'PAYMENT_CONFIRMED',
+                    **({'reference': str(settlement.doc.reference), 'revision': settlement.doc.revision,
+                        'request_id': str(settlement.key)} if settlement else {}),
                     'violation_id': violation.id,
                     'amount_paid':  str(amount),
                     'date_paid':    paid_on.isoformat(),
@@ -1621,15 +1632,24 @@ class ConfirmPaymentView(APIView):
                 },
             )
 
+            # Build the ticket under the same lock. A response failure must
+            # roll back payment too, and retries must reproduce the same ticket.
+            violation = Violation.objects.prefetch_related('items__violation_type').get(pk=violation.pk)
+            data = ViolationDetailSerializer(violation, context={'request': request}).data
+            data['ticket_number'] = f'TKT-{violation.id:06d}'
+            data['generated_at'] = now.isoformat()
+            data['payment_status'] = 'Paid'
+            if settlement:
+                settlement.save_result(data)
             transaction.on_commit(lambda: broadcast_lock_event(
                 violation_id=violation.pk, status='paid',
                 locked_by_id=None, locked_by_name=None,
-            ))
+            ), robust=True)
+            transaction.on_commit(lambda: self.notify_paid(request, violation, amount), robust=True)
+        return Response(data)
 
-        # ONE 'Violation Paid' event per successful confirmation (this view is
-        # the only place a violation can become paid; the post_save signal no
-        # longer creates one). The amount is the persisted amount_paid and the
-        # actor is the authenticated user who confirmed the payment.
+    @staticmethod
+    def notify_paid(request, violation, amount):
         try:
             from notifications.models import Notification
             paid_msg = (
@@ -1648,13 +1668,6 @@ class ConfirmPaymentView(APIView):
                 )
         except Exception:
             pass
-
-        violation = Violation.objects.prefetch_related('items__violation_type').get(pk=violation.pk)
-        data = ViolationDetailSerializer(violation, context={'request': request}).data
-        data['ticket_number']  = f'TKT-{violation.id:06d}'
-        data['generated_at']   = timezone.now().isoformat()
-        data['payment_status'] = 'Paid'
-        return Response(data)
 
 
 # ─── Stats ───────────────────────────────────────────────────────────────────
@@ -1691,9 +1704,12 @@ class AssessmentDetailView(APIView):
                       'date_paid', 'assessed_by', 'assessed_at',
                       'payment_confirmed_by', 'payment_confirmed_at')
 
+    @transaction.atomic
     def patch(self, request, pk):
         try:
-            assessment = self.get_object(pk)
+            violation = Violation.objects.select_for_update().get(pk=pk)
+            require_owner(violation, request.user)
+            assessment, _ = Assessment.objects.get_or_create(violation=violation)
         except Violation.DoesNotExist:
             return Response({'error': 'Violation not found.'}, status=404)
         blocked = [f for f in self.PAYMENT_FIELDS if f in request.data]
@@ -1707,7 +1723,8 @@ class AssessmentDetailView(APIView):
             assessment, data=request.data, partial=True, context={'request': request}
         )
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        assessment.notes = serializer.validated_data.get('notes', assessment.notes)
+        assessment.save(update_fields=['notes', 'updated_at'])
         return Response(serializer.data)
 
 
@@ -1770,7 +1787,7 @@ class TreasuryPersonnelDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
-        if instance.assessments_received.exists():
+        if instance.assessments_received.exists() or instance.paymentacknowledgment_set.exists():
             return Response(
                 {'error': 'This person is already recorded on payments. Deactivate instead of deleting.'},
                 status=409,

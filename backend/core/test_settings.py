@@ -28,3 +28,6 @@ REST_FRAMEWORK = {**REST_FRAMEWORK, 'DEFAULT_THROTTLE_CLASSES': [], 'DEFAULT_THR
 SECURE_SSL_REDIRECT = False
 SESSION_COOKIE_SECURE = False
 CSRF_COOKIE_SECURE = False
+
+# Enable assigned-area evaluation in isolated tests (production default remains False).
+GEOFENCE_ASSIGNED_AREA_ENABLED = True

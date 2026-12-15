@@ -16,6 +16,7 @@ from accounts.identity import (
     assessor_identity, enforcer_identity, payment_confirmer_identity,
 )
 from .attribution import record_assessor
+from .acknowledgments import PaymentConflict, invalidate_if_changed, locked_for_edit
 from .upload_validation import validate_image_size
 from .fine_history import item_fine
 
@@ -639,12 +640,29 @@ class ViolationDetailSerializer(GpsCoordinateValidationMixin, serializers.ModelS
         # ticket is paid or a custody record exists. The violation row is locked
         # for the whole update so a concurrent custody action cannot slip in.
         with transaction.atomic():
-            locked = Violation.objects.select_for_update().get(pk=instance.pk)
+            request = self.context['request']
+            locked = locked_for_edit(instance, request.user)
             changed = confiscation_changes(
                 {f: getattr(locked, f) for f in CONFISCATION_FIELDS}, validated_data)
             if changed and confiscation_is_locked(locked.pk, locked.status):
                 raise ConfiscationLockedAPIError()
-            return self._update_unlocked(instance, validated_data)
+            if locked.status == Violation.Status.PAID:
+                if request.user.role == 'enforcer' or 'violation_type_ids' in validated_data:
+                    raise PaymentConflict('Paid record is protected.')
+                for field, value in validated_data.items():
+                    if field not in ('remarks', 'assessment_notes') and getattr(locked, field) != value:
+                        raise PaymentConflict('Paid document fields cannot change.')
+                for field in ('remarks', 'assessment_notes'):
+                    if field in validated_data:
+                        setattr(locked, field, validated_data[field])
+                locked.save(update_fields=['remarks', 'assessment_notes', 'updated_at'])
+                return locked
+            if request.user.role in ('admin', 'staff'):
+                status = validated_data.get('status', locked.status)
+                locked.locked_by = request.user if status == Violation.Status.PROCESSING else None
+            saved = self._update_unlocked(locked, validated_data)
+            invalidate_if_changed(saved, request.user, request)
+            return saved
 
     def _update_unlocked(self, instance, validated_data):
         # client_offline_id is write-once (set at creation only) — never let
@@ -704,7 +722,12 @@ class AssessmentSerializer(serializers.ModelSerializer):
         fields = ['status', 'assessment_notes', 'penalty_amount']
         read_only_fields = ['penalty_amount']
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        request = self.context['request']
+        instance = locked_for_edit(instance, request.user)
+        if instance.status == Violation.Status.PAID:
+            raise PaymentConflict('This violation has already been paid.')
         instance.status           = validated_data.get('status', instance.status)
         instance.assessment_notes = validated_data.get('assessment_notes', instance.assessment_notes)
         # Imported records have no authoritative item snapshots — their
@@ -715,7 +738,13 @@ class AssessmentSerializer(serializers.ModelSerializer):
         # (Role Evolution, Phase 2): record_assessor sets Violation +
         # Assessment assessed_by/assessed_at and the assessor_* identity
         # snapshot in one transaction, from request.user only.
-        record_assessor(instance, self.context['request'].user)
+        # A queue claim lasts until payment or return to Pending. A standalone
+        # completed assessment with no open session has no persistent owner:
+        # another authorized employee may confirm that legacy assessment.
+        if instance.status == Violation.Status.PENDING:
+            instance.locked_by = None
+        record_assessor(instance, request.user)
+        invalidate_if_changed(instance, request.user, request)
         return instance
 
 # ─── Public (unauthenticated) ────────────────────────────────────────────────

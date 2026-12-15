@@ -701,7 +701,7 @@ export function AssessmentStep2({
 }
 
 /* ── STEP 3: Others / Remarks + Payment Details ── */
-export function AssessmentStep3({ form, errors, violationData, totalPenalty, formatCurrency, onChange, onBack, onNext }) {
+export function AssessmentStep3({ acknowledgmentEnabled, form, errors, violationData, totalPenalty, formatCurrency, onChange, onBack, onNext }) {
   const locked = !!violationData && !isImportedRecord(violationData)   // imported: Remarks editable
   return (
     <section className="af-panel" aria-labelledby="af-step3-title">
@@ -735,7 +735,7 @@ export function AssessmentStep3({ form, errors, violationData, totalPenalty, for
             </Field>
           </div>
           <div className="af-s6">
-            <Field label="O.R. Number" optional error={errors.or_number} htmlFor="or_number" helper="Enter it if you already have it. You may leave this blank.">
+            <Field label="O.R. Number" optional={!acknowledgmentEnabled} error={errors.or_number} htmlFor="or_number" helper={acknowledgmentEnabled ? 'Required for the acknowledgment slip.' : 'Enter it if you already have it. You may leave this blank.'}>
               <input id="or_number" className={`input ${errors.or_number ? 'input-error' : ''}`} placeholder="OR-2026-XXXXX" maxLength={50} value={form.or_number} onChange={e => onChange('or_number', e.target.value)} />
             </Field>
           </div>
@@ -773,7 +773,7 @@ const Row = ({ label, children }) => (
 )
 
 /* ── STEP 4: Review (read-only; reads the SAME form state that is submitted) ── */
-export function AssessmentStep4({ form, violationData, selectedTypes, totalPenalty, formatCurrency, onBack, onConfirmPayment, loading, paid, onEditStep, treasuryList = [], receivedById = '', onReceivedByChange, receivedByRecorded = '' }) {
+export function AssessmentStep4({ acknowledgment, form, violationData, selectedTypes, totalPenalty, formatCurrency, onBack, onConfirmPayment, loading, paid, onEditStep, treasuryList = [], receivedById = '', onReceivedByChange, receivedByRecorded = '', confirmationReady = false, freezeEdits = false, paidDate = null }) {
   const status = form.license_status
   const imported = isImportedRecord(violationData)
   const docType = CONFISCATED_DOCUMENT_OPTIONS.find(o => o.value === form.confiscated_document_type)
@@ -784,20 +784,20 @@ export function AssessmentStep4({ form, violationData, selectedTypes, totalPenal
         <h2 id="af-step4-title" className="sr-only">Step 4: Review</h2>
         <div className="af-review-grid">
           <div>
-            <ReviewBlock paid={paid} onEditStep={onEditStep} title="Violator Information" step={1}>
+            <ReviewBlock paid={paid || freezeEdits || !!loading} onEditStep={onEditStep} title="Violator Information" step={1}>
               <Row label="Name">{form.full_name}</Row>
               <Row label="Address">{form.address}</Row>
               {form.registration_number && <Row label="Registration No.">{form.registration_number}</Row>}
               {form.vehicle_use && <Row label="Classification">{vehicleUseLabel(form.vehicle_use)}</Row>}
               {violationData && !imported && <Row label="OVR Number">{form.ovr_number}</Row>}
             </ReviewBlock>
-            <ReviewBlock paid={paid} onEditStep={onEditStep} title="Vehicle Information" step={1}>
+            <ReviewBlock paid={paid || freezeEdits || !!loading} onEditStep={onEditStep} title="Vehicle Information" step={1}>
               <Row label="Plate Number">{form.plate_number}</Row>
               <Row label="Vehicle Type">{form.vehicle_type}</Row>
               <Row label="Make / Brand">{form.vehicle_brand}</Row>
               <Row label="Model">{form.vehicle_model}</Row>
             </ReviewBlock>
-            <ReviewBlock paid={paid} onEditStep={onEditStep} title="Confiscation of Documents" step={1}>
+            <ReviewBlock paid={paid || freezeEdits || !!loading} onEditStep={onEditStep} title="Confiscation of Documents" step={1}>
               {status === 'confiscated' ? (
                 <>
                   <Row label="Confiscation">Confiscated (driver&apos;s license held in custody)</Row>
@@ -814,21 +814,21 @@ export function AssessmentStep4({ form, violationData, selectedTypes, totalPenal
             </ReviewBlock>
           </div>
           <div>
-            <ReviewBlock paid={paid} onEditStep={onEditStep} title="Violation Details" step={2}>
+            <ReviewBlock paid={paid || freezeEdits || !!loading} onEditStep={onEditStep} title="Violation Details" step={2}>
               <Row label={imported ? 'Date' : 'Date & Time'}>{(imported ? form.date || '' : `${form.date || ''} ${form.time || ''}`).trim()}</Row>
               <Row label="Location">{form.place_of_violation}</Row>
               <Row label="Violation Type">{selectedTypes.map(v => v.name).join(', ')}</Row>
             </ReviewBlock>
-            <ReviewBlock paid={paid} onEditStep={onEditStep} title="Fine Amount" step={2}>
+            <ReviewBlock paid={paid || freezeEdits || !!loading} onEditStep={onEditStep} title="Fine Amount" step={2}>
               <Row label="Fine Amount">{formatCurrency(totalPenalty)}</Row>
             </ReviewBlock>
-            <ReviewBlock paid={paid} onEditStep={onEditStep} title="Others / Remarks" step={3}>
+            <ReviewBlock paid={paid || freezeEdits || !!loading} onEditStep={onEditStep} title="Others / Remarks" step={3}>
               <Row label="Remarks">{violationData && !imported ? violationData.remarks : form.remarks}</Row>
             </ReviewBlock>
-            <ReviewBlock paid={paid} onEditStep={onEditStep} title="Payment Details" step={3}>
-              <Row label="Amount Paid">{formatCurrency(totalPenalty)}</Row>
-              <Row label="Date Paid">Recorded automatically on confirmation</Row>
-              <Row label="O.R. Number">{form.or_number.trim() || 'Not entered (optional)'}</Row>
+            <ReviewBlock paid={paid || freezeEdits || !!loading} onEditStep={onEditStep} title="Payment Details" step={3}>
+              <Row label={acknowledgment && !paid ? 'Amount due' : 'Amount Paid'}>{formatCurrency(totalPenalty)}</Row>
+              <Row label="Date Paid">{paid ? (paidDate || 'Recorded') : 'Recorded automatically on confirmation'}</Row>
+              <Row label="O.R. Number">{form.or_number.trim() || (acknowledgment ? 'Required in Step 3' : 'Not entered (optional)')}</Row>
               <Row label="Assessed By">{form.assessed_by}</Row>
               <Row label="Received By">
                 {paid ? (receivedByRecorded || 'Left blank — Treasury signs by hand') : (
@@ -837,7 +837,7 @@ export function AssessmentStep4({ form, violationData, selectedTypes, totalPenal
                     aria-label="Received by (Treasury Personnel)"
                     value={receivedById}
                     onChange={e => onReceivedByChange?.(e.target.value)}
-                    disabled={!!loading}
+                    disabled={!!loading || freezeEdits}
                   >
                     <option value="">Leave blank — Treasury signs by hand</option>
                     {treasuryList.map(p => (
@@ -850,12 +850,17 @@ export function AssessmentStep4({ form, violationData, selectedTypes, totalPenal
           </div>
         </div>
       </div>
+      {acknowledgment}
       <div className="af-actions">
-        <Button variant="secondary" onClick={onBack} disabled={!!loading || paid}>← Back</Button>
+        <Button variant="secondary" onClick={onBack} disabled={!!loading || paid || freezeEdits}>← Back</Button>
         <div className="af-actions-end">
+          {acknowledgment ? (
+            <Button onClick={onConfirmPayment} loading={loading === 'paid'} disabled={!confirmationReady || !!loading || paid}>Verify and Confirm Payment</Button>
+          ) : (
           <Button style={{ background: '#7c3aed', color: '#fff', border: 'none' }} onClick={onConfirmPayment} loading={loading === 'paid'} disabled={paid}>
             {loading === 'paid' ? 'Processing...' : '✓ Confirm Payment'}
           </Button>
+          )}
         </div>
       </div>
     </section>
