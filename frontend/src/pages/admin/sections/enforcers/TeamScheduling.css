@@ -39,6 +39,11 @@
   cursor: pointer; border: 1px solid transparent; transition: background var(--transition-fast), border-color var(--transition-fast);
 }
 .tsched-roster-row:hover { background: var(--slate-50); }
+.tsched-roster-row.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .tsched-roster-row.is-selected { background: var(--blue-50); border-color: var(--blue-100); }
 
 /* ── Scheduled Shift Details card ── */

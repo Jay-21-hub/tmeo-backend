@@ -1,16 +1,17 @@
+import { useEffect, useState } from 'react'
 import {
   LayoutDashboard, FileText, Map, Navigation, Users, ListChecks,
   BarChart2, UserCog, Ticket, ClipboardList, LogOut,
   TrendingUp, ShieldCheck, MapPin, Send, RefreshCw, Camera,
   ChevronsLeft, ChevronsRight, Car, Menu, Archive, IdCard,
+  ChevronRight, UsersRound, CalendarRange, MapPinned,
 } from 'lucide-react'
 import tmeoLogo from '../../assets/TMEO_ICON.jpg'
 import { useBreakpoint } from '../../hooks/useBreakpoint'
 import './Sidebar.css'
 
-// Flat list, no section headings — every item sits at the same level so the
-// full menu is scannable (and fits on screen) without grouping labels
-// breaking it into scroll-inducing chunks.
+export const ENFORCER_NAV_CHILD_KEYS = ['enforcers', 'enforcers-scheduling', 'operational-areas']
+
 const navMap = {
   admin: [
     { key: 'dashboard', icon: LayoutDashboard, label: 'Dashboard' },
@@ -20,7 +21,17 @@ const navMap = {
     { key: 'custody', icon: IdCard, label: 'Confiscated Licenses' },
     { key: 'reports', icon: BarChart2, label: 'Reports' },
     { key: 'analytics', icon: TrendingUp, label: 'Analytics' },
-    { key: 'enforcers', icon: Users, label: 'Manage Enforcers' },
+    {
+      type: 'group',
+      id: 'manage-enforcers',
+      icon: Users,
+      label: 'Manage Enforcers',
+      children: [
+        { key: 'enforcers', icon: UsersRound, label: 'Enforcer Directory' },
+        { key: 'enforcers-scheduling', icon: CalendarRange, label: 'Team Scheduling' },
+        { key: 'operational-areas', icon: MapPinned, label: 'Operational Areas' },
+      ],
+    },
     { key: 'users', icon: UserCog, label: 'User Management' },
     { key: 'vtypes', icon: ListChecks, label: 'Violation Types' },
     { key: 'vehiclecatalog', icon: Car, label: 'Vehicle Catalog' },
@@ -56,6 +67,13 @@ export default function Sidebar({ page, setPage, role, onLogout, isOpen, onClose
   const { isMobile } = useBreakpoint()
   const navItems = navMap[role] || []
   const isCollapsed = !isMobile && collapsed
+  const enforcerChildActive = ENFORCER_NAV_CHILD_KEYS.includes(page)
+  const [enforcerGroupOpen, setEnforcerGroupOpen] = useState(enforcerChildActive)
+  const [collapsedFlyout, setCollapsedFlyout] = useState(false)
+
+  useEffect(() => {
+    if (enforcerChildActive) setEnforcerGroupOpen(true)
+  }, [enforcerChildActive, page])
 
   const sidebarClass = [
     'sidebar',
@@ -65,7 +83,88 @@ export default function Sidebar({ page, setPage, role, onLogout, isOpen, onClose
     isMobile && !isOpen ? 'sidebar--hidden' : '',
   ].filter(Boolean).join(' ')
 
-  const navItemsWithActive = navItems.map(item => ({ ...item, active: page === item.key }))
+  const goTo = (key) => {
+    setPage(key)
+    if (isMobile) onClose?.()
+    setCollapsedFlyout(false)
+  }
+
+  const renderGroup = (item) => {
+    const childActive = item.children.some((c) => c.key === page)
+    const groupOpen = isCollapsed ? collapsedFlyout : enforcerGroupOpen
+    const submenuId = `submenu-${item.id}`
+
+    const onParentClick = () => {
+      if (isCollapsed) {
+        setCollapsedFlyout((v) => !v)
+      } else {
+        setEnforcerGroupOpen((v) => !v)
+      }
+    }
+
+    return (
+      <div key={item.id} className={`sidebar-group ${childActive ? 'is-child-active' : ''}`}>
+        <button
+          type="button"
+          className={`sidebar-link sidebar-group-toggle ${childActive ? 'is-parent-active' : ''}`}
+          onClick={onParentClick}
+          aria-expanded={groupOpen}
+          aria-controls={submenuId}
+          title={isCollapsed ? item.label : undefined}
+        >
+          {renderNavIcon(item.icon, childActive)}
+          <span className="sidebar-link-label">{item.label}</span>
+          {!isCollapsed && (
+            <ChevronRight
+              size={14}
+              className={`sidebar-chevron ${groupOpen ? 'is-open' : ''}`}
+              aria-hidden="true"
+            />
+          )}
+        </button>
+        <div
+          id={submenuId}
+          className={`sidebar-submenu ${groupOpen ? 'is-open' : ''} ${isCollapsed ? 'sidebar-submenu--flyout' : ''}`}
+          aria-hidden={!groupOpen}
+        >
+          {item.children.map((child) => {
+            const active = page === child.key
+            return (
+              <button
+                key={child.key}
+                type="button"
+                className={`sidebar-link sidebar-sublink ${active ? 'is-active' : ''}`}
+                onClick={() => goTo(child.key)}
+                aria-current={active ? 'page' : undefined}
+              >
+                {renderNavIcon(child.icon, active, 14)}
+                <span className="sidebar-link-label">{child.label}</span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
+  const renderItem = (item) => {
+    if (item.type === 'group') return renderGroup(item)
+    const active = page === item.key
+    return (
+      <button
+        key={item.key}
+        type="button"
+        className={`sidebar-link ${active ? 'is-active' : ''}`}
+        onClick={() => goTo(item.key)}
+        title={isCollapsed ? item.label : undefined}
+        aria-label={isCollapsed ? item.label : undefined}
+        aria-current={active ? 'page' : undefined}
+      >
+        {renderNavIcon(item.icon, active)}
+        <span className="sidebar-link-label">{item.label}</span>
+      </button>
+    )
+  }
 
   const content = (
     <aside className={sidebarClass} aria-label="Main navigation">
@@ -91,28 +190,16 @@ export default function Sidebar({ page, setPage, role, onLogout, isOpen, onClose
       </div>
 
       <nav className="sidebar-nav">
-        {navItemsWithActive.map(({ key, label, icon, active }) => (
-          <button
-            key={key}
-            className={`sidebar-link ${active ? 'is-active' : ''}`}
-            onClick={() => { setPage(key); if (isMobile) onClose?.() }}
-            title={isCollapsed ? label : undefined}
-            aria-label={isCollapsed ? label : undefined}
-            aria-current={active ? 'page' : undefined}
-          >
-            {renderNavIcon(icon, active)}
-            <span className="sidebar-link-label">{label}</span>
-          </button>
-        ))}
+        {navItems.map(renderItem)}
       </nav>
 
       <div className="sidebar-footer">
         {!isMobile && (
-          <button className="sidebar-collapse-btn" onClick={onToggleCollapse} aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+          <button type="button" className="sidebar-collapse-btn" onClick={onToggleCollapse} aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
             {isCollapsed ? <ChevronsRight size={15} /> : <><ChevronsLeft size={15} /><span className="text-caption" style={{ fontWeight: 600 }}>Collapse</span></>}
           </button>
         )}
-        <button className="sidebar-logout" onClick={onLogout} title={isCollapsed ? 'Logout' : undefined} aria-label={isCollapsed ? 'Logout' : undefined}>
+        <button type="button" className="sidebar-logout" onClick={onLogout} title={isCollapsed ? 'Logout' : undefined} aria-label={isCollapsed ? 'Logout' : undefined}>
           <LogOut size={15} strokeWidth={1.8} style={{ flexShrink: 0 }} aria-hidden="true" />
           {!isCollapsed && 'Logout'}
         </button>
@@ -126,19 +213,32 @@ export default function Sidebar({ page, setPage, role, onLogout, isOpen, onClose
       {content}
       {isMobile && (
         <nav className="bottom-nav" aria-label="Quick navigation">
-          {navItems.slice(0, 4).map(({ key, label, icon }) => (
-            <button
-              key={key}
-              className={`bottom-nav-item ${page === key ? 'is-active' : ''}`}
-              onClick={() => setPage(key)}
-              aria-current={page === key ? 'page' : undefined}
-            >
-              <span className="bottom-nav-icon">{renderNavIcon(icon, page === key, 18)}</span>
-              <span>{label}</span>
-            </button>
-          ))}
+          {navItems.slice(0, 4).map((item) => {
+            const key = item.type === 'group' ? item.children[0].key : item.key
+            const label = item.type === 'group' ? item.label : item.label
+            const icon = item.type === 'group' ? item.icon : item.icon
+            const active = item.type === 'group'
+              ? item.children.some((c) => c.key === page)
+              : page === item.key
+            return (
+              <button
+                key={key}
+                type="button"
+                className={`bottom-nav-item ${active ? 'is-active' : ''}`}
+                onClick={() => {
+                  if (item.type === 'group') goTo(item.children[0].key)
+                  else goTo(item.key)
+                }}
+                aria-current={active ? 'page' : undefined}
+              >
+                <span className="bottom-nav-icon">{renderNavIcon(icon, active, 18)}</span>
+                <span>{item.type === 'group' ? 'Enforcers' : label}</span>
+              </button>
+            )
+          })}
           <button
-            className={`bottom-nav-item ${!navItems.slice(0, 4).some(i => i.key === page) ? 'is-active' : ''}`}
+            type="button"
+            className={`bottom-nav-item ${!navItems.slice(0, 4).some((i) => (i.type === 'group' ? i.children.some((c) => c.key === page) : i.key === page)) ? 'is-active' : ''}`}
             onClick={onOpenMenu}
             aria-label="More navigation options"
           >

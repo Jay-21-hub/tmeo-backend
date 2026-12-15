@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import PageHeader from '../../../components/ui/PageHeader'
-import { MapContainer, TileLayer, useMap, Marker, Tooltip } from 'react-leaflet'
+import { MapContainer, TileLayer, useMap, Marker, Tooltip, Circle } from 'react-leaflet'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import {
@@ -8,7 +8,8 @@ import {
   ZoomIn, ZoomOut, Locate, RefreshCw, Clock, Radio,
 } from 'lucide-react'
 import api from '../../../services/api'
-import { API } from '../../../constants'
+import IncidentHistory from './gps/IncidentHistory'
+import { complianceDisplay, presenceDisplay } from './gps/monitoringStatus'
 import { colors } from '../../../styles/theme'
 import Button from '../../../components/ui/Button'
 import StatCard from '../../../components/ui/StatCard'
@@ -36,7 +37,7 @@ const fmtTime = ts => {
 
 /* ─── custom divIcon per enforcer ───────────────────────────── */
 const makeIcon = (enforcer) => {
-  const color = getColor(enforcer.status)
+  const color = enforcer.assigned_area_compliance === 'OUTSIDE_CONFIRMED' ? '#dc2626' : getColor(enforcer.status)
   const label = initials(enforcer.name || enforcer.full_name || enforcer.username)
   return L.divIcon({
     className: '',
@@ -49,7 +50,7 @@ const makeIcon = (enforcer) => {
         border:3px solid #fff;
         box-shadow:0 2px 10px rgba(0,0,0,0.18),0 0 0 3px ${color}55;
         cursor:pointer;
-      ">${label}</div>
+      ">${label.replace(/[&<>"']/g, '')}</div>
     `,
     iconSize: [38, 38],
     iconAnchor: [19, 19],
@@ -81,8 +82,8 @@ const MapControls = ({ onReset }) => {
 /* ─── enforcer markers layer ─────────────────────────────────── */
 const EnforcerMarkers = ({ enforcers, onSelect }) => {
   return enforcers.map((e, i) => {
-    const lat = parseFloat(e.latitude || e.lat)
-    const lng = parseFloat(e.longitude || e.lng || e.lon)
+    const lat = parseFloat(e.latitude ?? e.lat)
+    const lng = parseFloat(e.longitude ?? e.lng ?? e.lon)
     if (isNaN(lat) || isNaN(lng)) return null
     const name = e.name || e.full_name || e.username || '—'
     return (
@@ -92,6 +93,7 @@ const EnforcerMarkers = ({ enforcers, onSelect }) => {
           <div style={{ fontFamily: 'var(--font-family)', padding: '8px 12px', minWidth: 140 }}>
             <div style={{ fontWeight: 700, color: 'var(--slate-950)', fontSize: 13 }}>{name}</div>
             <div style={{ marginTop: 5 }}><StatusBadge status={normalizeStatus(e.status)} /></div>
+            <div style={{ marginTop: 5 }}>{complianceDisplay(e).label}</div>
             {e.last_seen && <div style={{ fontSize: 11, color: 'var(--slate-400)', marginTop: 5 }}>Last seen {fmtTime(e.last_seen)}</div>}
           </div>
         </Tooltip>
@@ -113,66 +115,36 @@ export default function GPSEnforcerTracking() {
   const [countdown, setCountdown]   = useState(15)
   const timerRef = useRef(null)
 
+  const [error, setError] = useState('')
+  const [enabled, setEnabled] = useState(false)
+  const busy = useRef(false)
   const fetchEnforcers = useCallback(async () => {
-    setLoading(true)
+    if (busy.current) return
+    busy.current = true
     try {
-      // Enforcer profiles (id, name, badge, duty_status, ...) and real-time
-      // GPS coordinates live in two different records — EnforcerLocation is
-      // only created once an enforcer has actually sent a location update
-      // (see UpdateLocationView / GPSTracking.jsx). Fetch both and merge by
-      // enforcer id so the panel keeps listing every enforcer (duty-status
-      // counts/tabs stay correct) while the map only gets a marker for
-      // enforcers who have real coordinates on file.
-      const [profileRes, locationRes] = await Promise.all([
-        api.get(`${API.ENFORCERS || '/api/enforcers/'}?page_size=200`),
-        api.get('/api/enforcers/live-locations/').catch(() => null),
-      ])
-      const d = profileRes.data
-      const profiles = Array.isArray(d) ? d : d.results ?? []
-
-      const locationByEnforcerId = {}
-      if (Array.isArray(locationRes?.data)) {
-        locationRes.data.forEach(loc => { locationByEnforcerId[loc.enforcer] = loc })
-      }
-
-      const merged = profiles.map(p => {
-        const loc = locationByEnforcerId[p.id]
-        return {
-          ...p,
-          // UserSerializer calls this field "duty_status"; the status
-          // coloring/tabs/counts below were written for on_duty/on_break/
-          // off_duty, so alias it to the "status" key they read.
-          status: p.duty_status,
-          latitude: loc?.latitude,
-          longitude: loc?.longitude,
-          last_seen: loc?.updated_at,
-        }
-      })
-
-      setEnforcers(merged)
-      setLastRefresh(new Date())
+      const { data } = await api.get('/api/enforcers/assigned-area-monitoring/')
+      if (!Array.isArray(data?.results)) throw new Error('Invalid monitoring response')
+      setEnforcers(data.results)
+      setEnabled(data.enabled === true)
+      setError('')
+      setLastRefresh(new Date(data.observed_at))
       setCountdown(15)
     } catch {
+      setError('Monitoring unavailable. Refresh to retry; previous locations are not treated as live.')
       setEnforcers([])
     } finally {
+      busy.current = false
       setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- standard fetch-on-mount pattern, matches existing codebase convention
     fetchEnforcers()
-  }, [fetchEnforcers])
-
-  /* auto-refresh every 15s */
-  useEffect(() => {
-    timerRef.current = setInterval(() => {
-      setCountdown(c => {
-        if (c <= 1) { fetchEnforcers(); return 15 }
-        return c - 1
-      })
-    }, 1000)
-    return () => clearInterval(timerRef.current)
+    const poll = setInterval(fetchEnforcers, 15000)
+    timerRef.current = setInterval(() => setCountdown(c => Math.max(0, c - 1)), 1000)
+    const resume = () => { if (!document.hidden) fetchEnforcers() }
+    document.addEventListener('visibilitychange', resume)
+    return () => { clearInterval(poll); clearInterval(timerRef.current); document.removeEventListener('visibilitychange', resume) }
   }, [fetchEnforcers])
 
   /* counts */
@@ -183,12 +155,15 @@ export default function GPSEnforcerTracking() {
     off_duty: enforcers.filter(e => normalizeStatus(e.status) === 'off_duty').length,
   }
 
+  const selected = enforcers.find(e => e.id === selectedEnf?.id)
+  const boundaries = (selected ? [selected] : enforcers).filter(e => e.boundary && normalizeStatus(e.status) !== 'off_duty')
   const filtered = activeTab === 'all' ? enforcers : enforcers.filter(e => normalizeStatus(e.status) === activeTab)
 
   const handleEnforcerClick = (enf) => {
-    const lat = parseFloat(enf.latitude || enf.lat)
-    const lng = parseFloat(enf.longitude || enf.lng || enf.lon)
+    const lat = parseFloat(enf.latitude ?? enf.lat)
+    const lng = parseFloat(enf.longitude ?? enf.lng ?? enf.lon)
     if (!isNaN(lat) && !isNaN(lng)) setFlyTarget([lat, lng])
+    else if (enf.boundary) setFlyTarget([enf.boundary.latitude, enf.boundary.longitude])
     setSelectedEnf(enf)
   }
 
@@ -212,12 +187,22 @@ export default function GPSEnforcerTracking() {
         )}
       />
 
+      {error && <p role="alert" className="gps-monitor-error">{error}</p>}
+      {!loading && !error && !enabled && <p role="status">Assigned-area monitoring is disabled. GPS reporting and duty status remain available.</p>}
+      <p className="text-caption">GPS online/offline means recent location reporting, not proof of login or internet connectivity. No GPS evidence is not an outside-area violation.</p>
+      {!error && !loading && <div className="gps-monitor-summary">
+        {[
+          ['GPS Online', enforcers.filter(e => e.gps_presence === 'reporting').length, 'success'],
+          ['GPS Offline / No Fix', enforcers.filter(e => e.gps_presence === 'not_reporting').length, 'warning'],
+          ...(enabled ? [['Within assigned area', enforcers.filter(e => e.assigned_area_compliance === 'INSIDE').length, 'success'], ['Outside confirmed', enforcers.filter(e => e.assigned_area_compliance === 'OUTSIDE_CONFIRMED').length, 'danger'], ['Verification unavailable', enforcers.filter(e => e.assigned_area_compliance === 'LOCATION_UNAVAILABLE').length, 'warning']] : []),
+        ].map(([label, count, tone]) => <Badge key={label} tone={tone}>{label}: {count}</Badge>)}
+      </div>}
       {/* ── STAT CARDS ── */}
       <div className="kpi-grid" style={{ marginBottom: 20 }}>
-        <StatCard label="Total Enforcers" value={counts.all} accent="var(--blue-600)" icon={Users} />
-        <StatCard label="On Duty" value={counts.on_duty} accent="var(--success-600)" icon={ShieldCheck} />
-        <StatCard label="On Break" value={counts.on_break} accent="var(--warning-600)" icon={Coffee} />
-        <StatCard label="Off Duty" value={counts.off_duty} accent="var(--slate-500)" icon={UserX} />
+        <StatCard label="Total Enforcers" value={error || loading ? '—' : counts.all} accent="var(--blue-600)" icon={Users} />
+        <StatCard label="On Duty" value={error || loading ? '—' : counts.on_duty} accent="var(--success-600)" icon={ShieldCheck} />
+        <StatCard label="On Break" value={error || loading ? '—' : counts.on_break} accent="var(--warning-600)" icon={Coffee} />
+        <StatCard label="Off Duty" value={error || loading ? '—' : counts.off_duty} accent="var(--slate-500)" icon={UserX} />
       </div>
 
       {/* ── MAIN CONTENT: MAP + PANEL ── */}
@@ -244,10 +229,11 @@ export default function GPSEnforcerTracking() {
 
           {/* map */}
           <div style={{ position: 'relative', height: 480 }}>
-            <MapContainer center={LUCENA} zoom={14} minZoom={12} maxZoom={17} maxBounds={[[13.9240, 121.6065], [13.9430, 121.6245]]} maxBoundsViscosity={1.0} style={{ height: '100%', width: '100%' }} zoomControl={false} attributionControl={false} scrollWheelZoom={false}>
+            <MapContainer center={LUCENA} zoom={14} minZoom={12} maxZoom={17} style={{ height: '100%', width: '100%' }} zoomControl={false} attributionControl={true} scrollWheelZoom={false}>
               <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" attribution="&copy; OpenStreetMap contributors" />
-              <MapControls onReset={() => setFlyTarget(null)} />
+              <MapControls onReset={() => { setFlyTarget(null); setSelectedEnf(null) }} />
               <FlyTo target={flyTarget} />
+              {enabled && boundaries.map(e => <Circle key={e.id} center={[e.boundary.latitude, e.boundary.longitude]} radius={e.boundary.radius} pathOptions={{ color: e.assigned_area_compliance === 'OUTSIDE_CONFIRMED' ? '#dc2626' : '#2563eb', fillOpacity: 0.08, dashArray: '5 4' }}><Tooltip>{e.name}: {e.boundary.name}</Tooltip></Circle>)}
               <EnforcerMarkers enforcers={filtered} onSelect={handleEnforcerClick} />
             </MapContainer>
 
@@ -258,8 +244,8 @@ export default function GPSEnforcerTracking() {
               borderRadius: 'var(--radius-full)', padding: '6px 14px', display: 'flex', alignItems: 'center',
               gap: 7, boxShadow: 'var(--shadow-md)', border: '1px solid var(--color-border)',
             }}>
-              <span className="gps-live-dot" style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--success-500)', display: 'inline-block' }} />
-              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--slate-700)' }}>Live</span>
+              <span className="gps-live-dot" style={{ width: 8, height: 8, borderRadius: '50%', background: error || loading ? 'var(--slate-400)' : 'var(--success-500)', display: 'inline-block' }} />
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--slate-700)' }}>{error ? 'Unavailable' : loading ? 'Loading' : 'GPS feed'}</span>
               <span className="text-caption">· refreshes in {countdown}s</span>
             </div>
 
@@ -286,8 +272,8 @@ export default function GPSEnforcerTracking() {
               <Badge tone="info" dot={false}>{filtered.length}</Badge>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-              <span className="gps-live-dot" style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--success-500)', display: 'inline-block' }} />
-              <span className="text-caption">Live</span>
+              <span className="gps-live-dot" style={{ width: 7, height: 7, borderRadius: '50%', background: error || loading ? 'var(--slate-400)' : 'var(--success-500)', display: 'inline-block' }} />
+              <span className="text-caption">{error ? 'Unavailable' : loading ? 'Loading' : 'GPS feed'}</span>
             </div>
           </div>
 
@@ -317,6 +303,7 @@ export default function GPSEnforcerTracking() {
                   <div
                     key={enf.id ?? idx}
                     onClick={() => handleEnforcerClick(enf)}
+                    role="button" tabIndex={0} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); handleEnforcerClick(enf) } }}
                     className={`list-row ${isSel ? 'list-row--highlight' : ''}`}
                     style={{ cursor: 'pointer' }}
                   >
@@ -340,8 +327,13 @@ export default function GPSEnforcerTracking() {
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div className="u-truncate" style={{ fontWeight: 700, color: isSel ? 'var(--blue-700)' : 'var(--slate-950)', fontSize: 13 }}>{name}</div>
                       <div style={{ fontSize: 11, color: 'var(--slate-400)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
-                        {enf.last_seen ? <><Clock size={10} />{fmtTime(enf.last_seen)}</> : <span>No location data</span>}
+                        {enf.last_seen ? <><Clock size={10} />Last fix {fmtTime(enf.last_seen)}</> : <span>No location data</span>}
                       </div>
+                      <div className="gps-monitor-labels">
+                        <Badge tone={presenceDisplay(enf).tone}>{presenceDisplay(enf).label}</Badge>
+                        {enabled && <Badge tone={complianceDisplay(enf).tone}>{complianceDisplay(enf).label}</Badge>}
+                      </div>
+                      {enf.assignment_name && <div className="text-caption">{enf.assignment_name}</div>}
                     </div>
 
                     <StatusBadge status={normalizeStatus(enf.status)} />
@@ -354,11 +346,12 @@ export default function GPSEnforcerTracking() {
           {/* panel footer */}
           <div style={{ padding: '10px 18px', borderTop: '1px solid var(--slate-100)', flexShrink: 0, background: 'var(--slate-50)' }}>
             <p className="text-caption" style={{ textAlign: 'center', margin: 0 }}>
-              Last updated: {lastRefresh.toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              Last updated: {error || loading ? 'Unavailable' : lastRefresh.toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
             </p>
           </div>
         </div>
       </div>
+      {enabled && !error && <IncidentHistory selectedId={selected?.id} refreshKey={lastRefresh.getTime()} />}
     </div>
   )
 }

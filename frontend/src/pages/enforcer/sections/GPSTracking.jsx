@@ -9,21 +9,34 @@ import useTodayDuty from '../../../hooks/useTodayDuty'
 import { useTrackerState, syncNow, retryLocationPermission, annotateLogEntry } from '../../../hooks/useEnforcerTracker'
 
 const LUCENA_CENTER = [13.9373, 121.6144]
-// The only geographic condition checked: distance from the Lucena City centre.
-// (Mirrors CITY_RADIUS_METERS in backend UpdateLocationView.) Not a scheduled-area boundary.
-const ZONE_RADIUS_M = 5000
-const ZONE_RADIUS_KM = ZONE_RADIUS_M / 1000
 // A sync counts as "live" for the badge only while it is this recent (3 x the
 // 15 s cadence). Mirrors the idea of the server's 2-minute live-map cutoff
 // without being it: the badge is about THIS device's recent sync health.
 const LIVE_BADGE_FRESH_MS = 45 * 1000
 
-function getDistanceM(lat1, lng1, lat2, lng2) {
-  const R = 6371000
-  const dLat = ((lat2 - lat1) * Math.PI) / 180
-  const dLng = ((lng2 - lng1) * Math.PI) / 180
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLng / 2) ** 2
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+// Compliance is a server decision, never inferred from the city center.
+export function assignedAreaStatus(phase, tracker, schedule, now) {
+  const neutral = text => ({ text, color: 'var(--slate-600)', bg: 'var(--slate-50)' })
+  const warning = text => ({ text, color: 'var(--warning-600)', bg: 'var(--warning-50)' })
+  if (phase === 'on_break' || tracker.serverState === 'on_break') return neutral('Suspended during break')
+  if (['no_schedule', 'before_shift', 'after_shift'].includes(phase)) return neutral('Monitoring paused')
+  if (phase !== 'on_duty') return warning('Duty status unavailable')
+  const result = tracker.assignedCompliance
+  if (result?.state === 'NOT_APPLICABLE') return neutral('Assigned-area monitoring not enabled')
+  if (schedule?.geofence_configured === false || result?.state === 'NOT_CONFIGURED') return warning('Assigned boundary not configured')
+  if (tracker.permission === 'denied' || tracker.permission === 'unsupported' || tracker.fixError || tracker.syncError || !tracker.running) return warning('GPS verification unavailable')
+  if (!result || now - result.receivedAt > LIVE_BADGE_FRESH_MS || !tracker.lastSyncAt || now - tracker.lastSyncAt > LIVE_BADGE_FRESH_MS) return warning('Awaiting reliable GPS verification')
+  if (result.name && schedule?.geofence_area_name && result.name !== schedule.geofence_area_name) return warning('Awaiting updated assignment verification')
+  switch (result.state) {
+    case 'INSIDE': return result.reliable ? { text: 'Within assigned area', color: 'var(--success-700)', bg: 'var(--success-50)' } : warning('GPS verification unavailable')
+    case 'OUTSIDE_CONFIRMED': return result.reliable ? { text: 'Outside assigned area', color: 'var(--danger-600)', bg: 'var(--danger-50)' } : warning('GPS verification unavailable')
+    case 'OUTSIDE_PENDING_VERIFICATION': return warning(`Verifying outside area (${result.count ?? 0}/${result.required ?? '?'})`)
+    case 'UNCERTAIN': return warning('GPS accuracy overlaps boundary')
+    case 'LOCATION_UNAVAILABLE': return warning('GPS verification unavailable')
+    case 'SUSPENDED': return neutral('Monitoring suspended')
+    case 'INACTIVE': return neutral('Monitoring paused')
+    default: return warning('Awaiting assigned-area verification')
+  }
 }
 
 // Truthful GPS badge: derived from the shared tracker + duty phase, never from
@@ -34,6 +47,7 @@ function gpsBadge(phase, tracker, now) {
   if (tracker.running) {
     if (tracker.syncError) return { tone: 'warning', text: tracker.syncError }
     const fresh = tracker.lastSyncAt && now - tracker.lastSyncAt <= LIVE_BADGE_FRESH_MS
+    if (tracker.fixError) return { tone: 'warning', text: 'Location unavailable' }
     if (fresh) {
       const onBreak = phase === 'on_break' || (phase !== 'on_duty' && tracker.serverState === 'on_break')
       return { tone: 'live', text: onBreak ? 'LIVE · On Break' : 'LIVE · every 15s' }
@@ -89,9 +103,9 @@ export default function GPSTracking({ user }) {
 
   const { position, accuracy, running: tracking, syncing, log: locationLog, permission, fixError } = tracker
   const lastSync = tracker.lastSyncAt ? new Date(tracker.lastSyncAt) : null
-  const inZone = position
-    ? getDistanceM(position[0], position[1], LUCENA_CENTER[0], LUCENA_CENTER[1]) <= ZONE_RADIUS_M
-    : null
+  const areaStatus = assignedAreaStatus(phase, tracker, scheduleInfo, now)
+  const boundary = scheduleInfo?.geofence_configured === true && [scheduleInfo.geofence_center_lat, scheduleInfo.geofence_center_lng, scheduleInfo.geofence_radius_meters].every(Number.isFinite)
+    ? { center: [scheduleInfo.geofence_center_lat, scheduleInfo.geofence_center_lng], radius: scheduleInfo.geofence_radius_meters } : null
   const badge = gpsBadge(phase, tracker, now)
   const dutyUnavailable = phase === 'error'
 
@@ -111,7 +125,7 @@ export default function GPSTracking({ user }) {
 
   const statusChips = [
     { label: 'Duty', value: currentDuty.label, color: currentDuty.color, bg: currentDuty.bg, icon: currentDuty.label === 'On Break' ? Coffee : Navigation2 },
-    { label: 'Lucena center', value: inZone === null ? (tracking ? 'Locating…' : 'Paused') : inZone ? `Within ${ZONE_RADIUS_KM} km` : `Beyond ${ZONE_RADIUS_KM} km`, color: inZone === null ? 'var(--slate-500)' : inZone ? 'var(--success-600)' : 'var(--danger-600)', bg: inZone === null ? 'var(--slate-100)' : inZone ? 'var(--success-50)' : 'var(--danger-50)', icon: MapPin },
+    { label: 'Assigned area', value: areaStatus.text, color: areaStatus.color, bg: areaStatus.bg, icon: MapPin },
     { label: 'Accuracy', value: accuracy ? `±${Math.round(accuracy)}m` : (tracking ? 'Acquiring…' : '—'), color: accuracy && accuracy < 20 ? 'var(--success-600)' : 'var(--warning-600)', bg: 'var(--slate-50)', icon: Target },
   ]
 
@@ -151,8 +165,9 @@ export default function GPSTracking({ user }) {
 
       {/* Map — full width, top of page */}
       <div className="card" style={{ overflow: 'hidden' }}>
-        <MapContainer center={position || LUCENA_CENTER} zoom={15} style={{ height: 260, width: '100%' }} key={position ? 'located' : 'default'} scrollWheelZoom={false} dragging={false}>
+        <MapContainer center={position || boundary?.center || LUCENA_CENTER} zoom={15} style={{ height: 260, width: '100%' }} key={`${boundary?.center.join(',') || 'none'}-${boundary?.radius || 0}-${position ? 'located' : 'default'}`} scrollWheelZoom={false} dragging={false}>
           <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" attribution="&copy; OpenStreetMap contributors" />
+          {boundary && <Circle center={boundary.center} radius={boundary.radius} pathOptions={{ color: '#2563eb', fillOpacity: 0.08, weight: 2, dashArray: '6 4' }}><Popup>Assigned area: {areaLabel} ({boundary.radius} m radius)</Popup></Circle>}
           {position && (
             <>
               <Marker position={position} icon={makeIcon(currentDuty.color)}>
@@ -241,13 +256,12 @@ export default function GPSTracking({ user }) {
           <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--navy-700)' }}>📍 {areaLabel}</div>
           <div className="text-caption" style={{ marginTop: 4 }}>Lucena City, Quezon Province</div>
         </div>
-        <div style={{ marginTop: 10, padding: '8px 12px', background: inZone === false ? 'var(--danger-50)' : inZone ? 'var(--success-50)' : 'var(--slate-50)', borderRadius: 'var(--radius-md)', fontSize: 12, fontWeight: 700, color: inZone === false ? 'var(--danger-600)' : inZone ? 'var(--success-700)' : 'var(--slate-600)' }}>
-          {inZone === null && (tracking ? '📡 Acquiring GPS…' : 'Location check is paused while tracking is off.')}
-          {inZone === true && `✓ Within ${ZONE_RADIUS_KM} km of Lucena City center`}
-          {inZone === false && `⚠ More than ${ZONE_RADIUS_KM} km from Lucena City center`}
+        <div role="status" style={{ marginTop: 10, padding: '8px 12px', background: areaStatus.bg, borderRadius: 'var(--radius-md)', fontSize: 12, fontWeight: 700, color: areaStatus.color }}>
+          {areaStatus.text}
         </div>
         <div className="text-caption" style={{ marginTop: 6 }}>
-          Location check is distance from Lucena City center only. It does not verify your scheduled area.
+          {boundary ? `Assigned boundary: ${boundary.radius} m radius. ` : ''}
+          Compliance is verified by the server using your assigned area and reliable GPS readings. Keep this app open during duty; background tracking is not guaranteed.
         </div>
       </div>
 

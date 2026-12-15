@@ -5,6 +5,8 @@ import ViolationRecords from './sections/ViolationRecords'
 import GISViolationMap from './sections/GISViolationMap'
 import GPSEnforcerTracking from './sections/GPSEnforcerTracking'
 import ManageEnforcers from './sections/ManageEnforcers'
+import EnforcerSchedulingPage from './sections/enforcers/EnforcerSchedulingPage'
+import OperationalAreas from './sections/enforcers/OperationalAreas'
 import ManageViolationTypes from './sections/ManageViolationTypes'
 import ManageVehicleCatalog from './sections/ManageVehicleCatalog'
 import useAuth from '../../hooks/useAuth'
@@ -19,7 +21,11 @@ import { Construction } from 'lucide-react'
 
 const PAGE_TITLES = {
   dashboard: 'Dashboard', violations: 'Violation Records', gis: 'GIS Violation Map',
-  gps: 'GPS Enforcer Tracking', enforcers: 'Manage Enforcers', vtypes: 'Violation Types',
+  gps: 'GPS Enforcer Tracking',
+  enforcers: 'Enforcer Directory',
+  'enforcers-scheduling': 'Team Scheduling',
+  'operational-areas': 'Operational Areas',
+  vtypes: 'Violation Types',
   vehiclecatalog: 'Vehicle Catalog',
   reports: 'Reports', analytics: 'Analytics', audit: 'Audit Trail', users: 'User Management',
   archive: 'Archive Management', custody: 'Confiscated Licenses',
@@ -39,6 +45,8 @@ export default function AdminDashboard() {
       case 'gis':        return <GISViolationMap />
       case 'gps':        return <GPSEnforcerTracking />
       case 'enforcers':  return <ManageEnforcers />
+      case 'enforcers-scheduling': return <EnforcerSchedulingPage />
+      case 'operational-areas': return <OperationalAreas />
       case 'vtypes':     return <ManageViolationTypes />
       case 'vehiclecatalog': return <ManageVehicleCatalog />
       case 'reports':    return <Reports />

@@ -1,10 +1,13 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import {
   Search, X, Users2, CalendarDays, ChevronLeft, ChevronRight,
-  UserRoundCheck, ClipboardList,
+  UserRoundCheck, ClipboardList, MapPinned,
 } from 'lucide-react'
 import api from '../../../../services/api'
+import { API } from '../../../../constants'
 import { useToast } from '../../../../context/useToast'
+import OperationalAreaWizard from './OperationalAreaWizard'
+import OperationalAreaMapPicker from './OperationalAreaMapPicker'
 import Avatar from '../../../../components/common/Avatar'
 import Button from '../../../../components/ui/Button'
 import ConfirmDialog from '../../../../components/ui/ConfirmDialog'
@@ -39,7 +42,16 @@ const addMonths = (d, n) => { const x = new Date(d); x.setMonth(x.getMonth() + n
 const dateStrOf = (d) => toDateStr(d.getFullYear(), d.getMonth(), d.getDate())
 const monthKeyOf = (d) => `${d.getFullYear()}-${d.getMonth()}`
 
-const emptyForm = () => ({ assigned_area: '', notes: '' })
+const CREATE_NEW_AREA = '__create_new__'
+const emptyForm = () => ({ operational_area_id: '', notes: '' })
+
+function geofenceStatusLabel(entry) {
+  if (entry?.geofence_configured) {
+    const r = entry.geofence_radius_meters
+    return r != null ? `${r} m geofence` : 'Geofence configured'
+  }
+  return 'No geofence configured'
+}
 
 /* ── Selected-date helpers ──
    Dates travel as 'YYYY-MM-DD' strings end to end. They are NEVER parsed with
@@ -96,6 +108,33 @@ export default function TeamScheduling({ enforcers, loading: enforcersLoading })
   const [assigning, setAssigning] = useState(false)
   const [conflictState, setConflictState] = useState(null)
   const [removingId, setRemovingId] = useState(null)
+  const [operationalAreas, setOperationalAreas] = useState([])
+  const [areasLoading, setAreasLoading] = useState(true)
+  const [areasError, setAreasError] = useState(null)
+  const [areaSearch, setAreaSearch] = useState('')
+  const [areaWizardOpen, setAreaWizardOpen] = useState(false)
+  const [areaIdBeforeWizard, setAreaIdBeforeWizard] = useState('')
+  const [reviewOpen, setReviewOpen] = useState(false)
+
+  const loadOperationalAreas = useCallback(async () => {
+    setAreasLoading(true)
+    setAreasError(null)
+    try {
+      const res = await api.get(`${API.OPERATIONAL_AREAS}?active=1`)
+      setOperationalAreas(Array.isArray(res.data) ? res.data : res.data.results || [])
+    } catch (err) {
+      const status = err.response?.status
+      if (status === 401 || status === 403) setAreasError('Not authorized to load operational areas.')
+      else setAreasError('Failed to load operational areas.')
+      setOperationalAreas([])
+    } finally {
+      setAreasLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    loadOperationalAreas()
+  }, [loadOperationalAreas])
 
   /* ── Which (year, month) page does the current view need? ── */
   const neededMonthKeys = useMemo(() => [monthKeyOf(anchorDate)], [anchorDate])
@@ -200,12 +239,40 @@ export default function TeamScheduling({ enforcers, loading: enforcersLoading })
     return matchSearch
   })
 
+  const filteredAreas = useMemo(() => {
+    const q = areaSearch.trim().toLowerCase()
+    if (!q) return operationalAreas
+    return operationalAreas.filter((a) => (a.name || '').toLowerCase().includes(q))
+  }, [operationalAreas, areaSearch])
+
+  const selectedArea = useMemo(
+    () => operationalAreas.find((a) => String(a.id) === String(form.operational_area_id)),
+    [operationalAreas, form.operational_area_id],
+  )
+
+  const scheduledEnforcerIds = useMemo(() => {
+    const ids = new Set()
+    selectedDates.forEach((d) => {
+      (scheduleMap[d] || []).forEach((s) => ids.add(s.enforcer))
+    })
+    return ids
+  }, [selectedDates, scheduleMap])
+
   /* ── Assignment ── */
   const validateForm = () => {
-    if (!form.assigned_area.trim()) return 'Assigned area is required.'
+    if (!form.operational_area_id || form.operational_area_id === CREATE_NEW_AREA) {
+      return 'Select an operational area for this assignment.'
+    }
+    if (!selectedArea) return 'Selected operational area is no longer available.'
     return ''
   }
-  const canAssign = selectedIds.size > 0 && selectedDates.size > 0 && form.assigned_area.trim() && !assigning
+  const canAssign = selectedIds.size > 0
+    && selectedDates.size > 0
+    && form.operational_area_id
+    && form.operational_area_id !== CREATE_NEW_AREA
+    && selectedArea
+    && !assigning
+    && !areasLoading
 
   const buildPayload = (overwrite) => ({
     enforcer_ids: Array.from(selectedIds),
@@ -214,10 +281,39 @@ export default function TeamScheduling({ enforcers, loading: enforcersLoading })
     shift_end: toTimeStr(FIXED_SHIFT_END),
     break_start: toTimeStr(FIXED_BREAK_START),
     break_end: toTimeStr(FIXED_BREAK_END),
-    assigned_area: form.assigned_area,
+    operational_area_id: Number(form.operational_area_id),
     notes: form.notes,
     overwrite,
   })
+
+  const openReview = () => {
+    const err = validateForm()
+    if (err) { setFormErr(err); return }
+    setFormErr('')
+    setReviewOpen(true)
+  }
+
+  const onAreaSelectChange = (value) => {
+    if (value === CREATE_NEW_AREA) {
+      setAreaIdBeforeWizard(form.operational_area_id)
+      setAreaWizardOpen(true)
+      return
+    }
+    setForm((f) => ({ ...f, operational_area_id: value }))
+  }
+
+  const onWizardClose = () => {
+    setAreaWizardOpen(false)
+    setForm((f) => ({ ...f, operational_area_id: areaIdBeforeWizard || '' }))
+  }
+
+  const onWizardSaved = async (created) => {
+    await loadOperationalAreas()
+    setAreaWizardOpen(false)
+    if (created?.id) {
+      setForm((f) => ({ ...f, operational_area_id: String(created.id) }))
+    }
+  }
 
   const submitAssign = async (overwrite = false) => {
     if (!overwrite) {
@@ -394,17 +490,21 @@ export default function TeamScheduling({ enforcers, loading: enforcersLoading })
               <EmptyState icon={Users2} title="No enforcers" message="Try a different search" />
             ) : filteredEnforcers.map(e => {
               const isSelected = selectedIds.has(e.id)
+              const isBusy = scheduledEnforcerIds.has(e.id)
               return (
                 <div
                   key={e.id}
-                  className={`tsched-roster-row ${isSelected ? 'is-selected' : ''}`}
-                  onClick={() => toggleEnforcer(e.id)}
-                  role="button" tabIndex={0}
+                  className={`tsched-roster-row ${isSelected ? 'is-selected' : ''} ${isBusy ? 'is-disabled' : ''}`}
+                  onClick={() => !isBusy && toggleEnforcer(e.id)}
+                  role="button" tabIndex={isBusy ? -1 : 0}
+                  aria-disabled={isBusy}
+                  title={isBusy ? 'Already scheduled on one or more selected dates' : undefined}
                 >
                   <input
                     type="checkbox"
                     checked={isSelected}
-                    onChange={() => toggleEnforcer(e.id)}
+                    disabled={isBusy}
+                    onChange={() => !isBusy && toggleEnforcer(e.id)}
                     onClick={ev => ev.stopPropagation()}
                     aria-label={`Select ${e.full_name}`}
                     style={{ flexShrink: 0, width: 16, height: 16, cursor: 'pointer' }}
@@ -475,15 +575,68 @@ export default function TeamScheduling({ enforcers, loading: enforcersLoading })
             </div>
           </div>
 
-          <div className="tsched-details-field">
+          <div className="tsched-details-field tsched-details-area">
             <label htmlFor="team-sched-area" className="field-label">
-              Assigned Area<span className="field-required" aria-hidden="true"> *</span>
+              Operational Area<span className="field-required" aria-hidden="true"> *</span>
             </label>
-            <input
-              id="team-sched-area" className="input"
-              value={form.assigned_area} onChange={e => setForm(f => ({ ...f, assigned_area: e.target.value }))}
-              placeholder="e.g. Riverside Quarter"
-            />
+            {areasError && (
+              <p className="field-error-text" role="alert">{areasError}</p>
+            )}
+            {areasLoading ? (
+              <div className="skeleton" style={{ height: 38 }} aria-hidden="true" />
+            ) : operationalAreas.length === 0 ? (
+              <EmptyState
+                icon={MapPinned}
+                title="No active operational areas"
+                message="Create an operational area before assigning schedules."
+              />
+            ) : (
+              <>
+                <div className="search-input-wrap" style={{ marginBottom: 8 }}>
+                  <Search size={14} className="search-input-icon" aria-hidden="true" />
+                  <input
+                    className="input"
+                    placeholder="Search areas..."
+                    value={areaSearch}
+                    onChange={(e) => setAreaSearch(e.target.value)}
+                    aria-label="Search operational areas"
+                  />
+                </div>
+                <select
+                  id="team-sched-area"
+                  className="select"
+                  value={form.operational_area_id}
+                  onChange={(e) => onAreaSelectChange(e.target.value)}
+                  aria-label="Operational area"
+                >
+                  <option value="">Select operational area...</option>
+                  {filteredAreas.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.radius_meters} m)
+                    </option>
+                  ))}
+                  <option value={CREATE_NEW_AREA}>Others / Create New Operational Area...</option>
+                </select>
+                {selectedArea && (
+                  <p className="text-caption" style={{ margin: '8px 0 0' }}>
+                    Geofence radius: <strong>{selectedArea.radius_meters} m</strong>
+                  </p>
+                )}
+                {selectedArea && (
+                  <div style={{ marginTop: 10 }}>
+                    <OperationalAreaMapPicker
+                      position={{ lat: Number(selectedArea.latitude), lng: Number(selectedArea.longitude) }}
+                      radiusMeters={selectedArea.radius_meters}
+                      readOnly
+                      mapActive
+                      height={180}
+                      onPositionChange={() => {}}
+                      onRadiusChange={() => {}}
+                    />
+                  </div>
+                )}
+              </>
+            )}
           </div>
 
           <div className="tsched-details-field">
@@ -527,7 +680,10 @@ export default function TeamScheduling({ enforcers, loading: enforcersLoading })
                 {dayEntries.map(entry => (
                   <div key={entry.id} className="tsched-existing-entry">
                     <span>
-                      <strong>{entry.enforcer_name}</strong> &middot; {formatTime12(entry.shift_start)}–{formatTime12(entry.shift_end)} &middot; {entry.assigned_area}
+                      <strong>{entry.enforcer_name}</strong>
+                      {' '}&middot; {formatTime12(entry.shift_start)}–{formatTime12(entry.shift_end)}
+                      {' '}&middot; {entry.assigned_area || '—'}
+                      {' '}&middot; <span className="text-caption">{geofenceStatusLabel(entry)}</span>
                     </span>
                     <button className="row-action-btn" style={{ background: 'var(--danger-50)', opacity: 1 }} title="Remove" onClick={() => handleRemoveEntry(entry.id)} disabled={removingId === entry.id}>
                       <X size={13} color="var(--danger-600)" />
@@ -537,11 +693,51 @@ export default function TeamScheduling({ enforcers, loading: enforcersLoading })
               </div>
             )}
           </div>
-          <Button onClick={() => submitAssign(false)} disabled={!canAssign} loading={assigning}>
-            Assign {plural(selectedIds.size, 'enforcer')} to {plural(selectedDates.size, 'date')}
+          <Button onClick={openReview} disabled={!canAssign} loading={assigning}>
+            Review assignment
           </Button>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={reviewOpen}
+        onClose={() => !assigning && setReviewOpen(false)}
+        title="Confirm duty assignment"
+        message="Review the assignment details below. Nothing is saved until you confirm."
+        rows={[
+          ['Operational area', selectedArea?.name || '—'],
+          ['Geofence radius', selectedArea ? `${selectedArea.radius_meters} m` : '—'],
+          ['Dates', dateSummary.label || '—'],
+          ['Shift', `${formatTime12(FIXED_SHIFT_START)} – ${formatTime12(FIXED_SHIFT_END)}`],
+          ['Break', `${formatTime12(FIXED_BREAK_START)} – ${formatTime12(FIXED_BREAK_END)}`],
+          ['Enforcers', String(selectedIds.size)],
+          ['Total assignments', String(selectedIds.size * selectedDates.size)],
+        ]}
+        confirmLabel="Confirm assignment"
+        onConfirm={() => { setReviewOpen(false); submitAssign(false) }}
+        loading={assigning}
+        width={520}
+      >
+        {selectedArea && (
+          <div style={{ marginTop: 12 }}>
+            <OperationalAreaMapPicker
+              position={{ lat: Number(selectedArea.latitude), lng: Number(selectedArea.longitude) }}
+              radiusMeters={selectedArea.radius_meters}
+              readOnly
+              mapActive={reviewOpen}
+              height={160}
+              onPositionChange={() => {}}
+              onRadiusChange={() => {}}
+            />
+          </div>
+        )}
+      </ConfirmDialog>
+
+      <OperationalAreaWizard
+        open={areaWizardOpen}
+        onClose={onWizardClose}
+        onSuccess={onWizardSaved}
+      />
 
       <ConfirmDialog
         open={!!conflictState}

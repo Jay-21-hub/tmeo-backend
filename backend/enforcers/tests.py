@@ -31,7 +31,7 @@ class UpdateLocationViewTests(APITestCase):
     def test_valid_coordinates_update_successfully(self):
         response = self.client.post(
             self.url,
-            {'latitude': 13.9333, 'longitude': 121.6167},
+            {'latitude': 13.9333, 'longitude': 121.6167, 'accuracy': 5, 'captured_at': timezone.now().isoformat()},
             format='json',
         )
 
@@ -243,12 +243,24 @@ class BulkScheduleAssignViewTests(APITestCase):
         # calendar dates would start failing as soon as they went by.
         self.d1 = str(timezone.localdate() + timedelta(days=1))
         self.d2 = str(timezone.localdate() + timedelta(days=2))
+        from enforcers.models import OperationalArea
+        self.op_area = OperationalArea.objects.create(
+            name='Quezon Ave., Brgy. 3',
+            latitude=13.9373,
+            longitude=121.6144,
+            radius_meters=100,
+            is_active=True,
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
         self.payload = {
             'enforcer_ids': [],
             'dates': [self.d1, self.d2],
             'shift_start': '08:00',
             'shift_end': '17:00',
-            'assigned_area': 'Quezon Ave., Brgy. 3',
+            'break_start': '12:00:00',
+            'break_end': '13:00:00',
+            'operational_area_id': self.op_area.id,
         }
 
     def test_assigns_all_enforcers_to_all_dates(self):
@@ -328,6 +340,16 @@ class BulkScheduleMultiDatePersistenceTests(APITestCase):
         self.client.force_authenticate(user=self.admin)
         self.url = reverse('schedule_bulk_assign')
         self.base = timezone.localdate() + timedelta(days=1)
+        from enforcers.models import OperationalArea
+        self.op_area = OperationalArea.objects.create(
+            name='Domoit',
+            latitude=13.9350,
+            longitude=121.6120,
+            radius_meters=100,
+            is_active=True,
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
 
     def _day(self, offset):
         return str(self.base + timedelta(days=offset))
@@ -338,7 +360,8 @@ class BulkScheduleMultiDatePersistenceTests(APITestCase):
             'dates': dates,
             'shift_start': '08:00:00', 'shift_end': '17:00:00',
             'break_start': '12:00:00', 'break_end': '13:00:00',
-            'assigned_area': 'Domoit', 'notes': '',
+            'operational_area_id': self.op_area.id,
+            'notes': '',
             **extra,
         }
         return self.client.post(self.url, payload, format='json')
@@ -464,22 +487,35 @@ class TodayDutyAreaTests(APITestCase):
         self.assertNotIn(self.PROFILE_AREA, str(data))
 
     def test_admin_assignment_and_update_are_reflected_in_today_status(self):
-        payload = {
+        from enforcers.models import OperationalArea
+        domoit = OperationalArea.objects.create(
+            name='Domoit', latitude=13.935, longitude=121.612, radius_meters=100,
+            is_active=True, created_by=self.admin, updated_by=self.admin,
+        )
+        gulang = OperationalArea.objects.create(
+            name='Gulang-Gulang', latitude=13.936, longitude=121.613, radius_meters=100,
+            is_active=True, created_by=self.admin, updated_by=self.admin,
+        )
+        body = {
             'enforcer_ids': [self.enforcer.id],
             'dates': [str(self.today)],
             'shift_start': '00:00',
             'shift_end': '23:59',
-            'assigned_area': 'Domoit',
+            'break_start': '12:00:00',
+            'break_end': '13:00:00',
+            'operational_area_id': domoit.id,
         }
         bulk_url = reverse('schedule_bulk_assign')
         self.client.force_authenticate(user=self.admin)
-        self.assertEqual(self.client.post(bulk_url, payload, format='json').status_code, status.HTTP_201_CREATED)
+        self.assertEqual(self.client.post(bulk_url, body, format='json').status_code, status.HTTP_201_CREATED)
         self.assertEqual(self._today_status()['schedule']['assigned_area'], 'Domoit')
 
         # Admin changes today's area (overwrite) -> same EnforcerSchedule row
         # is what today-status reads, so the new area shows up.
         self.client.force_authenticate(user=self.admin)
-        response = self.client.post(bulk_url, {**payload, 'assigned_area': 'Gulang-Gulang', 'overwrite': True}, format='json')
+        response = self.client.post(
+            bulk_url, {**body, 'operational_area_id': gulang.id, 'overwrite': True}, format='json',
+        )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(EnforcerSchedule.objects.filter(enforcer=self.enforcer, date=self.today).count(), 1)
         self.assertEqual(self._today_status()['schedule']['assigned_area'], 'Gulang-Gulang')
@@ -496,7 +532,7 @@ class ManilaDateBoundaryTests(APITestCase):
     FROZEN_UTC = datetime(2026, 10, 2, 20, 0, tzinfo=dt_timezone.utc)
     MANILA_DAY = '2026-10-03'
     UTC_DAY = '2026-10-02'
-    FAR_AWAY = {'latitude': 14.5995, 'longitude': 120.9842}   # Manila, ~100 km from Lucena centre
+    FAR_AWAY = {'latitude': 14.5995, 'longitude': 120.9842, 'accuracy': 5, 'captured_at': FROZEN_UTC.isoformat()}   # Manila, ~100 km from Lucena centre
 
     def setUp(self):
         self.enforcer = CustomUser.objects.create_user(
@@ -559,7 +595,10 @@ class ManilaDateBoundaryTests(APITestCase):
         self._schedule(self.MANILA_DAY, 'Domoit')
         with mock.patch('django.utils.timezone.now', return_value=self.FROZEN_UTC), \
              mock.patch('enforcers.views.send_geofence_alert') as alert:
-            inside = self.client.post(reverse('update_location'), {'latitude': 13.9373, 'longitude': 121.6144}, format='json')
+            inside = self.client.post(reverse('update_location'), {
+                'latitude': 13.9373, 'longitude': 121.6144, 'accuracy': 5,
+                'captured_at': (self.FROZEN_UTC - timedelta(seconds=1)).isoformat(),
+            }, format='json')
             self.assertFalse(inside.data['geofence_triggered'])
             alert.assert_not_called()
             outside = self.client.post(reverse('update_location'), self.FAR_AWAY, format='json')
@@ -605,6 +644,7 @@ class _DutyTestBase(APITestCase):
     def post_location(self, hour, minute=0, **body):
         payload = {'latitude': 13.9373, 'longitude': 121.6144, **body}
         with self.at(hour, minute), mock.patch('enforcers.views.send_geofence_alert') as alert:
+            payload.update(accuracy=5, captured_at=timezone.now().isoformat())
             response = self.client.post(reverse('update_location'), payload, format='json')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         response.alert = alert
@@ -934,7 +974,7 @@ class _GpsBase(_DutyTestBase):
         """POST one location fix at a pinned instant. Pass `alert` to share one mock across many fixes."""
         alert = alert if alert is not None else mock.MagicMock()
         with self.at_s(hour, minute, second), mock.patch('enforcers.views.send_geofence_alert', alert):
-            response = self.client.post(reverse('update_location'), {**coords, **body}, format='json')
+            response = self.client.post(reverse('update_location'), {'accuracy': 5, 'captured_at': timezone.now().isoformat(), **coords, **body}, format='json')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         return response
 
@@ -1223,7 +1263,7 @@ class GeofenceAlertContentTests(_GpsBase):
         from django.core import mail
         self.schedule(area=area)
         with self.at(10):
-            response = self.client.post(reverse('update_location'), OUTSIDE, format='json')
+            response = self.client.post(reverse('update_location'), {**OUTSIDE, 'accuracy': 5, 'captured_at': timezone.now().isoformat()}, format='json')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertTrue(response.data['geofence_triggered'])
         self.assertEqual(len(mail.outbox), 1)

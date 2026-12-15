@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import PageHeader from '../../../components/ui/PageHeader'
-import { Search, X, Users, ShieldCheck, Clock3, UserMinus, CalendarRange, UsersRound } from 'lucide-react'
+import { Search, X, Users, ShieldCheck, Clock3, UserMinus } from 'lucide-react'
 import api from '../../../services/api'
 import { useBreakpoint } from '../../../hooks/useBreakpoint'
 import { useToast } from '../../../context/useToast'
@@ -12,16 +12,12 @@ import EnforcersTable from './enforcers/EnforcersTable'
 import EnforcerMobileList from './enforcers/EnforcerMobileCard'
 import EnforcerViewModal from './enforcers/EnforcerViewModal'
 import EnforcerDeactivateModal from './enforcers/EnforcerDeactivateModal'
-import TeamScheduling from './enforcers/TeamScheduling'
-import './enforcers/TeamScheduling.css'
 
 const PER_PAGE = 10
 
 export default function ManageEnforcers() {
   const toast = useToast()
   const { isMobile } = useBreakpoint()
-
-  const [view, setView] = useState('roster') // 'roster' | 'scheduling'
 
   const [enforcers, setEnforcers] = useState([])
   const [stats, setStats] = useState({ total: 0, active_on_duty: 0, on_leave_suspended: 0, resigned_retired: 0 })
@@ -84,27 +80,12 @@ export default function ManageEnforcers() {
     { label: 'Resigned / Retired', value: stats.resigned_retired, sublabel: 'No longer active', icon: UserMinus, accent: 'var(--slate-500)' },
   ]
 
-  const activeEnforcers = enforcers.filter(e => e.is_active !== false)
-
   return (
     <div>
-      {/* Header */}
-      <PageHeader
-        title="Manage Enforcers"
-        action={(
-          <>
-          <div className="seg-toggle">
-            <button className={`seg-toggle-btn ${view === 'roster' ? 'is-active' : ''}`} onClick={() => setView('roster')}>
-              <UsersRound size={14} /> Enforcers
-            </button>
-            <button className={`seg-toggle-btn ${view === 'scheduling' ? 'is-active' : ''}`} onClick={() => setView('scheduling')}>
-              <CalendarRange size={14} /> Team Scheduling
-            </button>
-          </div>
-      
-          </>
-        )}
-      />
+      <PageHeader title="Enforcer Directory" />
+      <p className="text-caption" style={{ margin: '-6px 0 16px', color: 'var(--slate-500)' }}>
+        View roster stats, search enforcers, and manage employment status.
+      </p>
 
       {error && (
         <div style={{ marginBottom: 16 }}>
@@ -117,47 +98,36 @@ export default function ManageEnforcers() {
         </div>
       )}
 
-      {view === 'roster' ? (
-        <>
-          {/* Stat Cards */}
-          <div className="kpi-grid" style={{ marginBottom: 20 }}>
-            {STAT_CARDS.map(c => <StatCard key={c.label} {...c} loading={loading} />)}
-          </div>
+      <div className="kpi-grid" style={{ marginBottom: 20 }}>
+        {STAT_CARDS.map(c => <StatCard key={c.label} {...c} loading={loading} />)}
+      </div>
 
-          {/* Search + Filter */}
-          <div className="card" style={{ marginBottom: 20 }}>
-            <div className="filter-bar" style={{ border: 'none' }}>
-              <div className="search-input-wrap">
-                <Search size={14} className="search-input-icon" />
-                <input className="input" placeholder="Search by name, ID, or badge number..." value={search} onChange={e => { setSearch(e.target.value); setPage(1) }} />
-                {search && (
-                  <button className="search-input-clear" onClick={() => setSearch('')} aria-label="Clear search"><X size={12} /></button>
-                )}
-              </div>
-              <select className="filter-select" value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setPage(1) }}>
-                <option value="">All Statuses</option>
-                {DUTY_STATUS_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </div>
+      <div className="card" style={{ marginBottom: 20 }}>
+        <div className="filter-bar" style={{ border: 'none' }}>
+          <div className="search-input-wrap">
+            <Search size={14} className="search-input-icon" />
+            <input className="input" placeholder="Search by name, ID, or badge number..." value={search} onChange={e => { setSearch(e.target.value); setPage(1) }} />
+            {search && (
+              <button className="search-input-clear" onClick={() => setSearch('')} aria-label="Clear search"><X size={12} /></button>
+            )}
           </div>
+          <select className="filter-select" value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setPage(1) }}>
+            <option value="">All Statuses</option>
+            {DUTY_STATUS_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
+          </select>
+        </div>
+      </div>
 
-          {/* Table / Mobile list */}
-          {!isMobile ? (
-            <EnforcersTable
-              loading={loading} filtered={filtered} paginated={paginated} page={page} totalPages={totalPages}
-              search={search} onClearSearch={() => setSearch('')} onPageChange={setPage}
-              onView={openView} onDeact={setDeactConfirm}
-            />
-          ) : (
-            <EnforcerMobileList
-              loading={loading} filtered={filtered} paginated={paginated} page={page} totalPages={totalPages}
-              onPageChange={setPage} onView={openView} onDeact={setDeactConfirm}
-            />
-          )}
-        </>
+      {!isMobile ? (
+        <EnforcersTable
+          loading={loading} filtered={filtered} paginated={paginated} page={page} totalPages={totalPages}
+          search={search} onClearSearch={() => setSearch('')} onPageChange={setPage}
+          onView={openView} onDeact={setDeactConfirm}
+        />
       ) : (
-        <TeamScheduling
-          enforcers={activeEnforcers} loading={loading}
+        <EnforcerMobileList
+          loading={loading} filtered={filtered} paginated={paginated} page={page} totalPages={totalPages}
+          onPageChange={setPage} onView={openView} onDeact={setDeactConfirm}
         />
       )}
 

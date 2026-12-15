@@ -64,6 +64,7 @@ const INITIAL = {
   syncing: false,
   lastSyncAt: 0,           // ms; last SUCCESSFUL server sync of this run
   syncError: null,         // string when the last sync attempt failed
+  assignedCompliance: null,
   serverState: null,       // `state` from the last successful sync response
   log: [],                 // last LOG_LIMIT successful syncs (see GPSTracking)
 }
@@ -74,6 +75,7 @@ const emit = () => listeners.forEach(l => l())
 const setStore = (patch) => { store = { ...store, ...patch }; emit() }
 
 // Non-reactive controller state
+let generation = 0
 let ownerId = null
 let running = false
 let watchId = null
@@ -111,7 +113,7 @@ function onFix(pos) {
   if (!running) return
   const { latitude, longitude, accuracy } = pos.coords
   setStore({
-    position: [latitude, longitude], accuracy, positionAt: Date.now(),
+    position: [latitude, longitude], accuracy, positionAt: pos.timestamp,
     permission: 'granted', fixError: null,
   })
 }
@@ -146,11 +148,22 @@ async function settleInflight() {
   if (inflight) { try { await inflight } catch { /* never rejects */ } }
 }
 
-async function syncToServer(lat, lng, acc) {
+async function syncToServer(lat, lng, acc, capturedAtMs) {
+  const gen = generation
   setStore({ syncing: true })
   try {
     // Location only. Duty is computed by the server, never sent by the client.
-    const res = await api.post(API.LOCATION, { latitude: lat, longitude: lng, accuracy: acc })
+    // A retry or a missing device timestamp must never manufacture a new fix.
+    const captured_at = Number.isFinite(capturedAtMs) && capturedAtMs > 0 && capturedAtMs <= 8640000000000000
+      ? new Date(capturedAtMs).toISOString()
+      : null
+    const res = await api.post(API.LOCATION, {
+      latitude: lat,
+      longitude: lng,
+      accuracy: acc,
+      captured_at,
+    })
+    if (gen !== generation) return
     const d = res.data || {}
 
     if (d.tracking_allowed === false) {
@@ -160,7 +173,7 @@ async function syncToServer(lat, lng, acc) {
       signOffPending = false
       setStore({
         running: false, syncing: false, syncError: null, position: null, accuracy: null,
-        pausedReason: PAUSE_PHASES.has(d.state) ? d.state : null, serverState: d.state || null,
+        assignedCompliance: null, pausedReason: PAUSE_PHASES.has(d.state) ? d.state : null, serverState: d.state || null,
       })
       lastDutyRefreshAt = Date.now()
       refreshTodayDuty()
@@ -168,20 +181,37 @@ async function syncToServer(lat, lng, acc) {
     }
 
     signOffPending = true
+    const assignedCompliance = {
+      state: d.assigned_area_compliance || null,
+      name: d.assigned_area_name,
+      distance: d.assigned_area_distance_meters,
+      radius: d.assigned_area_radius_meters,
+      count: d.outside_verification_count,
+      required: d.outside_verification_required,
+      receivedAt: Date.now(),
+      reliable: d.gps_reliable === true && d.gps_fresh === true,
+    }
+    if (d.measurement_accepted === false) {
+      setStore({ syncing: false, assignedCompliance, serverState: d.state || null,
+        syncError: d.measurement_reliable === false ? 'GPS reading unavailable or inaccurate' : 'Waiting for a new GPS reading' })
+      if (d.state && d.state !== lastPhase) maybeRefreshDuty()
+      return
+    }
     const entry = {
-      id: ++logSeq, time: new Date(), lat: lat.toFixed(6), lng: lng.toFixed(6),
+      id: ++logSeq, time: new Date(capturedAtMs), lat: lat.toFixed(6), lng: lng.toFixed(6),
       accuracy: Math.round(acc), status: d.duty_status,
       // Address is filled in by GPSTracking (display only); coordinates stay the source of truth.
       geoState: 'loading', geoRequested: false, address: null, qualifier: null, fullAddress: null,
     }
     setStore({
       syncing: false, lastSyncAt: Date.now(), syncError: null,
-      serverState: d.state || null,
+      serverState: d.state || null, assignedCompliance,
       log: [entry, ...store.log].slice(0, LOG_LIMIT),
     })
     // Duty changed (e.g. on_duty -> on_break) before the 5-minute read noticed.
     if (d.state && d.state !== lastPhase) maybeRefreshDuty()
   } catch (err) {
+    if (gen !== generation) return
     console.error('[tracker] sync failed:', err)
     setStore({ syncing: false, syncError: 'Location sync unavailable' })
   }
@@ -190,15 +220,16 @@ async function syncToServer(lat, lng, acc) {
 function tick() {
   if (!running || !navigator.geolocation) return Promise.resolve()
   if (inflight) return inflight          // never overlap interval + Sync Now
+  const gen = generation
   const p = new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        if (!running) { resolve(); return }
+        if (!running || gen !== generation) { resolve(); return }
         onFix(pos)
         const { latitude, longitude, accuracy } = pos.coords
-        resolve(syncToServer(latitude, longitude, accuracy))
+        resolve(syncToServer(latitude, longitude, accuracy, pos.timestamp))
       },
-      (err) => { onFixError(err); resolve() },
+      (err) => { if (gen === generation) onFixError(err); resolve() },
       GEO_OPTIONS,
     )
   })
@@ -231,7 +262,7 @@ function startTracking() {
   running = true
   setStore({
     running: true, pausedReason: null, fixError: null, syncError: null,
-    lastSyncAt: 0, serverState: null,
+    lastSyncAt: 0, serverState: null, assignedCompliance: null,
   })
   // Local display only; the 15 s interval below is what talks to the server.
   watchId = navigator.geolocation.watchPosition(onFix, onFixError, GEO_OPTIONS)
@@ -243,7 +274,7 @@ async function stopForDuty(reason) {
   const wasRunning = running
   if (wasRunning) stopTimers()
   if (wasRunning || store.pausedReason !== reason) {
-    setStore({ running: false, pausedReason: reason, position: null, accuracy: null, syncing: false })
+    setStore({ running: false, pausedReason: reason, position: null, accuracy: null, syncing: false, assignedCompliance: null })
   }
   // Transition off an actively tracked state: sign off once. Repeated duty
   // refreshes while already paused find nothing pending and do nothing.
@@ -262,6 +293,7 @@ function reconcile(phase) {
 }
 
 function teardown() {
+  generation += 1
   stopTimers()
   detachPermissionWatch()
   inflight = null
@@ -304,7 +336,7 @@ export async function haltTrackerForLogout() {
   stopTimers()
   signOffPending = false
   await settleInflight()
-  setStore({ running: false, position: null, accuracy: null, syncing: false })
+  setStore({ running: false, position: null, accuracy: null, syncing: false, assignedCompliance: null })
 }
 
 const subscribe = (listener) => { listeners.add(listener); return () => listeners.delete(listener) }

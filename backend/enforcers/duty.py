@@ -84,6 +84,11 @@ def _schedule_payload(schedule):
         'shift_start':   str(schedule.shift_start),
         'shift_end':     str(schedule.shift_end),
         'assigned_area': schedule.assigned_area,
+        'geofence_configured': schedule.has_valid_geofence_snapshot(),
+        'geofence_center_lat': schedule.geofence_center_lat,
+        'geofence_center_lng': schedule.geofence_center_lng,
+        'geofence_radius_meters': schedule.geofence_radius_meters,
+        'geofence_area_name': schedule.geofence_area_name,
         'break_start':   str(schedule.break_start) if schedule.break_start else None,
         'break_end':     str(schedule.break_end)   if schedule.break_end   else None,
     }

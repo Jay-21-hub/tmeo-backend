@@ -30,6 +30,8 @@ const NOTIF_ICON = {
   enforcer_on_duty:     { icon: CheckCheck,      color: 'var(--success-600)', bg: 'var(--success-100)' },
   enforcer_out_of_zone: { icon: AlertTriangle,   color: 'var(--danger-600)',  bg: 'var(--danger-100)' },
   enforcer_in_zone:     { icon: MapPin,          color: 'var(--success-600)', bg: 'var(--success-100)' },
+  enforcer_gps_unavailable: { icon: AlertTriangle, color: 'var(--warning-600)', bg: 'var(--warning-100)' },
+  enforcer_gps_restored: { icon: MapPin, color: 'var(--success-600)', bg: 'var(--success-100)' },
   duty_assigned:        { icon: MapPin,          color: 'var(--success-600)', bg: 'var(--success-100)' },
   duty_updated:         { icon: Info,            color: 'var(--blue-600)',    bg: 'var(--blue-100)' },
   duty_removed:         { icon: AlertTriangle,   color: 'var(--warning-600)', bg: 'var(--warning-100)' },
@@ -44,6 +46,8 @@ const NOTIF_PAGE_MAP = {
   enforcer_on_duty:     'gps',
   enforcer_out_of_zone: 'gps',
   enforcer_in_zone:     'gps',
+  enforcer_gps_unavailable: 'gps',
+  enforcer_gps_restored: 'gps',
 }
 
 export default function NotificationBell({ onNavigate }) {
