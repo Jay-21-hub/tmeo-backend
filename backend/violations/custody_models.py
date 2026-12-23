@@ -124,6 +124,16 @@ class LicenseCustody(models.Model):
     # descriptive / correctable (mutable by design; changes are audited)
     corrected_license_number = models.CharField(max_length=50, blank=True, default='')
 
+    # Null receipt metadata is intentional for legacy and report-only records.
+    received_at = models.DateTimeField(null=True, editable=False)
+    received_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name='+', editable=False,
+    )
+    storage_reference = models.CharField(max_length=100, blank=True, default='')
+    receiving_remarks = models.CharField(max_length=1000, blank=True, default='')
+    received_license_number = models.CharField(max_length=50, blank=True, default='')
+    license_key = models.CharField(max_length=100, blank=True, default='', editable=False)
+
     ready_marked_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name='+',
     )
@@ -148,6 +158,17 @@ class LicenseCustody(models.Model):
 
     class Meta:
         constraints = [
+            models.CheckConstraint(
+                condition=Q(received_at__isnull=True, received_by__isnull=True, storage_reference='',
+                            receiving_remarks='', received_license_number='', license_key='')
+                | Q(received_at__isnull=False, received_by__isnull=False, storage_reference__gt='',
+                    received_license_number__gt='', license_key__gt=''),
+                name='custody_complete_receipt',
+            ),
+            models.UniqueConstraint(
+                fields=['license_key'], condition=Q(received_at__isnull=False) & ~Q(status='released'),
+                name='custody_active_license_unique',
+            ),
             models.CheckConstraint(
                 condition=Q(violation__isnull=False, archived_violation__isnull=True)
                 | Q(violation__isnull=True, archived_violation__isnull=False),
@@ -184,6 +205,7 @@ class LicenseCustody(models.Model):
 
 class LicenseCustodyEvent(models.Model):
     class Operation(models.TextChoices):
+        RECEIVE = 'receive', 'Receive physical license'
         MARK_READY = 'mark_ready', 'Mark ready for release'
         RELEASE = 'release', 'Release'
         VERIFY = 'verify_document_type', 'Verify document type'
@@ -208,6 +230,9 @@ class LicenseCustodyEvent(models.Model):
     class Meta:
         ordering = ['created_at', 'id']
         constraints = [
+            models.UniqueConstraint(
+                fields=['custody'], condition=Q(operation='receive'), name='custody_one_receipt',
+            ),
             models.UniqueConstraint(
                 fields=['actor', 'client_request_id'],
                 condition=Q(client_request_id__isnull=False),

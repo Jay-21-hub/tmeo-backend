@@ -5,6 +5,7 @@ from accounts.identity import SnapshotSource, snapshot_fields
 
 class Notification(models.Model):
     class Type(models.TextChoices):
+        VIOLATION_DISPUTE = 'violation_dispute', 'Violation Dispute'
         ENFORCER_ON_DUTY      = 'enforcer_on_duty',      'Enforcer On Duty'
         ENFORCER_OUT_OF_ZONE  = 'enforcer_out_of_zone',  'Enforcer Out of Zone'
         ENFORCER_IN_ZONE      = 'enforcer_in_zone',      'Enforcer In Zone'

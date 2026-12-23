@@ -9,7 +9,7 @@ import {
 } from 'lucide-react'
 import api from '../../../services/api'
 import IncidentHistory from './gps/IncidentHistory'
-import { complianceDisplay, presenceDisplay } from './gps/monitoringStatus'
+import { complianceDisplay, presenceDisplay, lastLocationUpdate } from './gps/monitoringStatus'
 import { colors } from '../../../styles/theme'
 import Button from '../../../components/ui/Button'
 import StatCard from '../../../components/ui/StatCard'
@@ -32,7 +32,7 @@ const fmtTime = ts => {
   if (!ts) return '—'
   const d = new Date(ts)
   if (isNaN(d)) return ts
-  return d.toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit' })
+  return d.toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: true })
 }
 
 /* ─── custom divIcon per enforcer ───────────────────────────── */
@@ -94,7 +94,7 @@ const EnforcerMarkers = ({ enforcers, onSelect }) => {
             <div style={{ fontWeight: 700, color: 'var(--slate-950)', fontSize: 13 }}>{name}</div>
             <div style={{ marginTop: 5 }}><StatusBadge status={normalizeStatus(e.status)} /></div>
             <div style={{ marginTop: 5 }}>{complianceDisplay(e).label}</div>
-            {e.last_seen && <div style={{ fontSize: 11, color: 'var(--slate-400)', marginTop: 5 }}>Last seen {fmtTime(e.last_seen)}</div>}
+            {e.last_seen && <div style={{ fontSize: 11, color: 'var(--slate-400)', marginTop: 5 }}>Last valid location: {lastLocationUpdate(e) || fmtTime(e.last_seen)} Manila time</div>}
           </div>
         </Tooltip>
       </Marker>
@@ -192,8 +192,8 @@ export default function GPSEnforcerTracking() {
       <p className="text-caption">GPS online/offline means recent location reporting, not proof of login or internet connectivity. No GPS evidence is not an outside-area violation.</p>
       {!error && !loading && <div className="gps-monitor-summary">
         {[
-          ['GPS Online', enforcers.filter(e => e.gps_presence === 'reporting').length, 'success'],
-          ['GPS Offline / No Fix', enforcers.filter(e => e.gps_presence === 'not_reporting').length, 'warning'],
+          ['Recent location updates', enforcers.filter(e => e.gps_presence === 'reporting').length, 'success'],
+          ['Location unavailable', enforcers.filter(e => e.gps_presence === 'not_reporting').length, 'warning'],
           ...(enabled ? [['Within assigned area', enforcers.filter(e => e.assigned_area_compliance === 'INSIDE').length, 'success'], ['Outside confirmed', enforcers.filter(e => e.assigned_area_compliance === 'OUTSIDE_CONFIRMED').length, 'danger'], ['Verification unavailable', enforcers.filter(e => e.assigned_area_compliance === 'LOCATION_UNAVAILABLE').length, 'warning']] : []),
         ].map(([label, count, tone]) => <Badge key={label} tone={tone}>{label}: {count}</Badge>)}
       </div>}
@@ -327,7 +327,7 @@ export default function GPSEnforcerTracking() {
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div className="u-truncate" style={{ fontWeight: 700, color: isSel ? 'var(--blue-700)' : 'var(--slate-950)', fontSize: 13 }}>{name}</div>
                       <div style={{ fontSize: 11, color: 'var(--slate-400)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
-                        {enf.last_seen ? <><Clock size={10} />Last fix {fmtTime(enf.last_seen)}</> : <span>No location data</span>}
+                        {enf.last_seen ? <><Clock size={10} />Last valid update {lastLocationUpdate(enf)} Manila time</> : <span>No valid location update recorded</span>}
                       </div>
                       <div className="gps-monitor-labels">
                         <Badge tone={presenceDisplay(enf).tone}>{presenceDisplay(enf).label}</Badge>

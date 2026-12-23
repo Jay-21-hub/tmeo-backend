@@ -1,71 +1,106 @@
-"""
-Preflight for migration 0034 (license custody protections).
-
-Run it with PRODUCTION settings BEFORE `migrate violations 0034`:
-
-    python manage.py check_license_custody_protection
-
-It changes nothing permanently: the trial function is created inside a
-savepoint that is always rolled back. Exit code 0 = safe to migrate (or the
-protections are already installed); non-zero = do not migrate yet.
-"""
+"""Check installed custody protections and optionally probe DDL permissions."""
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, connection, transaction
 
-TRIGGERS = (
-    'license_custody_event_no_update_delete',
-    'license_custody_event_no_truncate',
-    'license_custody_no_delete',
-    'license_custody_guard',
-)
-
-
-class _Rollback(Exception):
-    pass
+CUSTODY = 'violations_licensecustody'
+EVENT = 'violations_licensecustodyevent'
+BASE_TRIGGERS = {
+    'license_custody_event_no_update_delete': EVENT,
+    'license_custody_event_no_truncate': EVENT,
+    'license_custody_no_delete': CUSTODY,
+    'license_custody_guard': CUSTODY,
+}
+DEFERRED = {
+    'custody_receipt_requires_event': CUSTODY,
+    'custody_event_requires_receipt': EVENT,
+}
 
 
 class Command(BaseCommand):
-    help = 'Report whether the database role can install the license-custody triggers.'
+    help = 'Check installed custody protections and probe trigger function creation.'
+
+    def add_arguments(self, parser):
+        parser.add_argument('--read-only', action='store_true',
+                            help='Inspect migration history and catalogs using SELECT only. Skip DDL probes.')
 
     def handle(self, *args, **opts):
         if connection.vendor != 'postgresql':
-            raise CommandError('PostgreSQL is required (triggers are not available on this database).')
+            raise CommandError('PostgreSQL is required.')
         problems = []
         with connection.cursor() as cur:
-            cur.execute('SELECT current_user, current_schema(), current_database()')
-            user, schema, db = cur.fetchone()
-            cur.execute('SELECT rolsuper FROM pg_roles WHERE rolname = current_user')
-            is_super = cur.fetchone()[0]
-            cur.execute('SELECT has_schema_privilege(current_user, current_schema(), %s)', ['CREATE'])
-            can_create = cur.fetchone()[0]
-            cur.execute("SELECT to_regclass('violations_licensecustody') IS NOT NULL")
-            tables_exist = cur.fetchone()[0]
-            cur.execute('SELECT tgname FROM pg_trigger WHERE tgname = ANY(%s) AND NOT tgisinternal', [list(TRIGGERS)])
-            present = {r[0] for r in cur.fetchall()}
-            self.stdout.write(f'database={db} role={user} schema={schema} superuser={is_super}')
-            self.stdout.write(f'CREATE privilege on schema: {can_create}')
-            self.stdout.write(f'custody tables exist: {tables_exist}')
-            for t in TRIGGERS:
-                self.stdout.write(f'  trigger {t}: {"present" if t in present else "missing"}')
+            cur.execute("SELECT to_regclass('django_migrations'), to_regclass(%s), to_regclass(%s)",
+                        [CUSTODY, EVENT])
+            history, custody, event = cur.fetchone()
+            applied = set()
+            if history:
+                cur.execute("SELECT name FROM django_migrations WHERE app = 'violations'")
+                applied = {row[0] for row in cur}
+            receipt = '0041_physical_receiving' in applied
+            integrity = '0042_receipt_integrity' in applied
+            for name, installed in [('0041', receipt), ('0042', integrity)]:
+                self.stdout.write(f'{name}: {"applied" if installed else "pending"}')
+            if integrity and not receipt:
+                problems.append('0042 recorded without 0041')
+            expected = {}
+            if custody or event or '0034_license_custody' in applied or receipt or integrity:
+                expected.update(BASE_TRIGGERS)
+            if receipt:
+                expected['physical_receipt_guard'] = CUSTODY
+            if integrity:
+                expected.update(DEFERRED)
+            for name, table in expected.items():
+                cur.execute("""
+                    SELECT tgenabled, tgdeferrable, tginitdeferred, p.proname
+                    FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+                    WHERE tgrelid = to_regclass(%s) AND tgname = %s AND NOT tgisinternal
+                """, [table, name])
+                row = cur.fetchone()
+                valid = bool(row and row[0] == 'A')
+                if valid and name in DEFERRED:
+                    valid = row[1] and row[2] and row[3] == 'custody_check_receipt_event'
+                if valid and name == 'physical_receipt_guard':
+                    valid = row[3] == name
+                self.stdout.write(f'  trigger {name}: {"present" if valid else "missing or invalid"}')
+                if not valid:
+                    problems.append(f'{name} missing, disabled or incorrectly configured')
 
-        if not can_create:
-            problems.append(f'role "{user}" has no CREATE privilege on schema "{schema}"')
-        try:
-            with transaction.atomic():
-                with connection.cursor() as cur:
-                    cur.execute("""CREATE FUNCTION license_custody_preflight_probe() RETURNS trigger
-                                   LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END; $f$""")
+            checks = ['custody_complete_receipt'] if receipt else []
+            if integrity:
+                checks.append('custody_license_key_matches')
+            for name in checks:
+                cur.execute("""
+                    SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass(%s)
+                    AND conname = %s AND contype = 'c' AND convalidated
+                """, [CUSTODY, name])
+                if not cur.fetchone():
+                    problems.append(f'{name} missing or unvalidated')
+                else:
+                    self.stdout.write(f'  check {name}: validated')
+            if receipt:
+                for name, table, column in [('custody_active_license_unique', CUSTODY, 'license_key'),
+                                            ('custody_one_receipt', EVENT, 'custody_id')]:
+                    cur.execute("""
+                        SELECT 1 FROM pg_index i JOIN pg_attribute a
+                        ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+                        WHERE i.indrelid = to_regclass(%s) AND indexrelid = to_regclass(%s)
+                        AND a.attname = %s AND indnkeyatts = 1 AND indpred IS NOT NULL
+                        AND indisvalid AND indisready AND indisunique
+                    """, [table, name, column])
+                    if not cur.fetchone():
+                        problems.append(f'{name} missing or invalid')
+                    else:
+                        self.stdout.write(f'  index {name}: valid')
+
+        if not opts['read_only']:
+            try:
+                with transaction.atomic():
+                    with connection.cursor() as cur:
+                        cur.execute("""CREATE FUNCTION license_custody_preflight_probe() RETURNS trigger
+                                       LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END; $f$""")
+                    transaction.set_rollback(True)
                 self.stdout.write('trial function create: OK (rolled back)')
-                raise _Rollback()
-        except _Rollback:
-            pass
-        except DatabaseError as exc:
-            problems.append(f'trial function create failed: {exc}')
-
-        if tables_exist and present and len(present) != len(TRIGGERS):
-            problems.append('some protection triggers are missing: ' + ', '.join(sorted(set(TRIGGERS) - present)))
+            except DatabaseError:
+                problems.append('trial function create failed, check schema CREATE privileges')
         if problems:
-            for p in problems:
-                self.stderr.write(self.style.ERROR('PROBLEM: ' + p))
-            raise CommandError('Preflight FAILED - do not apply migration 0034 until this is resolved.')
-        self.stdout.write(self.style.SUCCESS('Preflight OK.'))
+            raise CommandError('Custody protection check failed: ' + ', '.join(problems))
+        self.stdout.write(self.style.SUCCESS('Read-only verification OK.' if opts['read_only'] else 'Preflight OK.'))

@@ -11,6 +11,29 @@
 .cl-subtitle { margin: -6px 0 var(--space-4); font: var(--text-body); color: var(--slate-600); }
 .cl-muted { font: var(--text-caption); color: var(--slate-600); }
 
+.cl-receive { display: grid; gap: var(--space-4); max-width: 960px; margin: auto; }
+.cl-receive h2, .cl-receive p { margin: 0; }
+.cl-receive label, .cl-review dt { font: var(--text-subtitle); color: var(--slate-700); }
+.cl-receive .input { width: 100%; margin-top: var(--space-1); min-width: 0; }
+.cl-receive textarea.input { height: auto; resize: vertical; }
+.cl-receive [role=alert] { color: var(--danger-700); }
+.cl-controls { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.cl-progress, .cl-match, .cl-review { display: grid; gap: var(--space-3); padding: 0; margin: 0; }
+.cl-progress, .cl-match { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cl-progress { list-style: none; font: var(--text-label); color: var(--slate-600); }
+.cl-progress li { border-bottom: 3px solid var(--color-border); padding-block: var(--space-3); }
+.cl-progress [aria-current] { border-color: var(--blue-600); color: var(--blue-700); }
+.cl-match, .cl-review { border: 1px solid var(--color-border); padding: var(--space-4); border-radius: var(--radius-lg); overflow-wrap: anywhere; }
+.cl-match { font: var(--text-body); color: var(--slate-800); background: var(--white); text-align: left; cursor: pointer; }
+.cl-match:hover, .cl-match:focus-visible { border-color: var(--blue-600); background: var(--blue-50); }
+.cl-review { grid-template-columns: repeat(2, minmax(0, 1fr)); background: var(--slate-50); }
+.cl-review dd { margin: var(--space-1) 0 0; white-space: pre-wrap; }
+@media (max-width: 640px) {
+  .cl-progress, .cl-match { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cl-review { grid-template-columns: minmax(0, 1fr); }
+  .cl-receive form .cl-controls { flex-direction: column; align-items: stretch; }
+}
+
 /* ------------------------------------------------------------------ Tabs */
 .cl-tabs {
   display: flex; gap: var(--space-1); border-bottom: 1px solid var(--color-border);
@@ -46,6 +69,21 @@
 .cl-skeleton { background: var(--white); border: 1px solid var(--color-border); border-radius: var(--radius-lg); padding: var(--space-5); }
 .is-refreshing { opacity: 0.6; transition: opacity var(--transition-fast); pointer-events: none; }
 .cl-table-wrap .table { min-width: 720px; }
+.cl-list .cl-table-wrap .table { min-width: 980px; }
+.cl-list .cl-table-wrap td { max-width: 190px; white-space: normal; overflow-wrap: anywhere; }
+.cl-list .cl-table-wrap .mono { font-weight: 600; }
+.cl-list .cl-table-wrap .cl-status-cell { display: grid; justify-items: start; }
+.cl-list .cl-filters { flex-wrap: wrap; }
+.cl-metrics { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); margin-bottom: var(--space-4); }
+.cl-metrics h3 { font: var(--text-subtitle); color: var(--slate-700); margin: 0; }
+.cl-metrics strong { display: block; font-size: 1.65rem; color: var(--blue-700); margin-block: var(--space-2); }
+.cl-metrics p { margin: 0; }
+.cl-transaction { display: grid; grid-template-columns: 100px 1.5fr 1fr 1fr; align-items: center; gap: var(--space-3); padding-block: var(--space-3); border-bottom: 1px solid var(--color-border); font: var(--text-body); overflow-wrap: anywhere; }
+.cl-transaction time { color: var(--slate-600); font: var(--text-caption); }
+@media (max-width: 760px) {
+  .cl-transaction { grid-template-columns: minmax(95px, 1fr) 2fr; }
+  .cl-list .cl-card-meta dd { overflow-wrap: anywhere; }
+}
 .cl-table-wrap .table tbody td { vertical-align: middle; }
 .cl-status-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .cl-row-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: flex-end; }
@@ -133,3 +171,8 @@
 @media (prefers-reduced-motion: reduce) {
   .cl-tab, .is-refreshing { transition: none; }
 }
+
+/* LIC-04: history filters and current-record context */
+.cl-history-context { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+.cl-history-context p { margin: .35rem 0; }
+.cl-history-filters label { display: grid; gap: .35rem; min-width: 0; }

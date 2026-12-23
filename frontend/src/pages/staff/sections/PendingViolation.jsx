@@ -8,6 +8,7 @@ import api from '../../../services/api'
 import useAuth from '../../../hooks/useAuth'
 import useViolationPolling from '../../../hooks/useViolationPolling'
 import { EmptyState, ErrorState } from '../../../components/ui/States'
+import ViolationDispute, { DisputeAction } from '../../shared/ViolationDispute'
 import './PendingViolation.css'
 
 /* ── Pagination (windowed, matches ViolationRecords/ManageViolationTypes pattern) ── */
@@ -66,6 +67,7 @@ function KpiCard({ label, value, sublabel, accent, icon, loading, index }) {
 ══════════════════════════════════════════════════════════════ */
 export default function PendingViolation({ onProcess }) {
   const { user: currentUser } = useAuth()
+  const [reviewId, setReviewId] = useState(null)
   const [violations, setViolations] = useState([])
   const [stats, setStats] = useState({ total_pending: 0, processing_count: 0, oldest_pending_days: 0, today_count: 0 })
   const [loading, setLoading] = useState(true)
@@ -246,7 +248,8 @@ export default function PendingViolation({ onProcess }) {
                             : <span className="badge badge-info pv-status">Pending</span>}
                         </td>
                         <td>
-                          {isLockedByOther ? (
+                          <DisputeAction ticket={v} onOpen={setReviewId} />
+                          {v.dispute_status === 'open' ? null : isLockedByOther ? (
                             <div className="pv-locked">
                               <div className="pv-locked-pill"><Lock size={11} /> Locked</div>
                               <span className="pv-locked-note">Being assessed by {v.locked_by_name || 'another staff'}</span>
@@ -290,6 +293,8 @@ export default function PendingViolation({ onProcess }) {
           <Pagination currentPage={currentPage} totalPages={totalPages} totalItems={total} pageSize={pageSize} onPageChange={setCurrentPage} />
         )}
       </section>
+      {reviewId && <ViolationDispute key={reviewId} id={reviewId} onClose={() => setReviewId(null)}
+        onSaved={() => { setReviewId(null); fetchData(true) }} />}
     </div>
   )
 }

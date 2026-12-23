@@ -15,6 +15,7 @@ import StatCard from '../../../components/ui/StatCard'
 import Badge, { StatusBadge } from '../../../components/ui/Badge'
 import { EmptyState } from '../../../components/ui/States'
 import ViolatorHistoryPanel from '../../../components/common/ViolatorHistoryPanel'
+import ViolationDispute, { DisputeAction } from '../../shared/ViolationDispute'
 import './ViolationRecords.css'
 
 /* ─── helpers ───────────────────────────────────────────────── */
@@ -87,7 +88,7 @@ const RelatedViolationCard = ({ rec, onView }) => {
 }
 
 /* ─── detail panel ──────────────────────────────────────────── */
-const DetailPanel = ({ record, onClose, onSelect }) => {
+const DetailPanel = ({ record, onClose, onSelect, onReview }) => {
   const [related, setRelated] = useState([])
   const [relatedLoading, setRelatedLoading] = useState(false)
 
@@ -139,7 +140,8 @@ const DetailPanel = ({ record, onClose, onSelect }) => {
   ]
 
   return (
-    <Modal open={!!record} onClose={onClose} width={480} footer={<Button variant="secondary" onClick={onClose}>Close</Button>}>
+    <Modal open={!!record} onClose={onClose} width={480} footer={<><Button variant="secondary" onClick={onClose}>Close</Button>
+        <Button onClick={() => onReview(record.id)}>Complaint and review</Button></>}>
       <div style={{ margin: '-24px -24px 18px', padding: '20px 24px 16px', borderBottom: '1px solid var(--slate-100)' }}>
         <p className="text-label" style={{ margin: 0 }}>Violation Detail</p>
         <h3 className="text-h2" style={{ margin: '2px 0 0' }}>{record.id}</h3>
@@ -187,6 +189,8 @@ const DetailPanel = ({ record, onClose, onSelect }) => {
 ═══════════════════════════════════════════════════════════════ */
 export default function ViolationRecords() {
   const toast = useToast()
+  const [reviewId, setReviewId] = useState(null)
+  const [reviewFilter, setReviewFilter] = useState('')
   const [records, setRecords]           = useState([])
   const [loading, setLoading]           = useState(true)
   const [search, setSearch]             = useState('')
@@ -204,7 +208,7 @@ export default function ViolationRecords() {
   const [violationTypes, setViolationTypes] = useState([])
   const tableRef = useRef(null)
 
-  const hasFilters = search || filterType || filterStatus || filterDate
+  const hasFilters = reviewFilter || search || filterType || filterStatus || filterDate
 
   const fetchRecords = useCallback(async () => {
     setLoading(true)
@@ -224,7 +228,8 @@ export default function ViolationRecords() {
       // ViolationListView.group_by_violator on the backend). Previous
       // violations for the same violator remain in the database and are
       // reachable through this row's View Details panel.
-      params.append('group_by_violator', '1')
+      if (reviewFilter) params.append('dispute_status', reviewFilter)
+      else params.append('group_by_violator', '1')
 
       const res  = await api.get(`${API.VIOLATIONS}?${params}`)
       const data = res.data
@@ -253,7 +258,7 @@ export default function ViolationRecords() {
     } finally {
       setLoading(false)
     }
-  }, [search, filterType, filterStatus, filterDate, sortField, sortDir, page, pageSize])
+  }, [reviewFilter, search, filterType, filterStatus, filterDate, sortField, sortDir, page, pageSize])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- standard fetch-on-filter-change pattern, matches existing codebase convention
@@ -291,7 +296,7 @@ export default function ViolationRecords() {
     setPage(1)
   }
 
-  const clearFilters = () => { setSearch(''); setFilterType(''); setFilterStatus(''); setFilterDate(''); setPage(1) }
+  const clearFilters = () => { setReviewFilter(''); setSearch(''); setFilterType(''); setFilterStatus(''); setFilterDate(''); setPage(1) }
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const from = total === 0 ? 0 : (page - 1) * pageSize + 1
@@ -341,6 +346,13 @@ export default function ViolationRecords() {
           {violationTypes.map(vt => <option key={vt.id} value={vt.name || vt.id}>{vt.name}</option>)}
         </select>
 
+        <select className="filter-select" aria-label="Filter by dispute" value={reviewFilter}
+          onChange={e => { setReviewFilter(e.target.value); setPage(1) }}>
+          <option value="">All reviews</option>
+          <option value="open">Under review</option>
+          <option value="upheld">Upheld</option>
+          <option value="declined">Declined</option>
+        </select>
         <select className="filter-select" value={filterStatus} onChange={e => { setFilterStatus(e.target.value); setPage(1) }} aria-label="Filter by status">
           <option value="">All Status</option>
           <option value="pending">Pending</option>
@@ -437,8 +449,11 @@ export default function ViolationRecords() {
                         </div>
                       ) : <span className="vr-dash">—</span>}
                     </td>
-                    <td className="vr-fine">{fmtPeso(r.fine_amount)}</td>
-                    <td><StatusBadge status={r.status} label={STATUS_LABELS[r.status]} /></td>
+                    <td className="vr-fine">{r.dispute_status === 'declined' ? 'No fine due' : fmtPeso(r.fine_amount ?? r.penalty_amount)}</td>
+                    <td>
+                      <StatusBadge status={r.status} label={STATUS_LABELS[r.status]} />
+                      <DisputeAction ticket={r} onOpen={setReviewId} />
+                    </td>
                     <td>
                       <div className="row-actions">
                         <button type="button" className="row-action-btn" style={{ background: 'var(--blue-50)' }} title="View" aria-label={`View violation ${r.id}`} onClick={e => { e.stopPropagation(); setSelected(r) }}>
@@ -449,7 +464,7 @@ export default function ViolationRecords() {
                             <History size={14} color="var(--slate-600)" aria-hidden="true" />
                           </button>
                         )}
-                        <button type="button" className="row-action-btn" style={{ background: 'var(--danger-50)' }} title="Delete" aria-label={`Delete violation ${r.id}`} onClick={e => handleDelete(r, e)}>
+                        <button type="button" className="row-action-btn" style={{ background: 'var(--danger-50)' }} disabled={!!r.dispute_status} title="Delete" aria-label={`Delete violation ${r.id}`} onClick={e => handleDelete(r, e)}>
                           <Trash2 size={14} color="var(--danger-600)" aria-hidden="true" />
                         </button>
                       </div>
@@ -482,7 +497,14 @@ export default function ViolationRecords() {
         </div>
       </div>
 
-      <DetailPanel record={selected} onClose={() => setSelected(null)} onSelect={setSelected} />
+      {reviewId && <ViolationDispute key={reviewId} id={reviewId} admin onClose={() => setReviewId(null)}
+        onSaved={state => {
+          setReviewId(null)
+          toast.success(state === 'open' ? 'Complaint recorded.' : `Violation ${state}.`)
+          if (reviewFilter && page > 1 && records.length === 1) setPage(page - 1)
+          else fetchRecords()
+        }} />}
+      <DetailPanel record={selected} onReview={id => { setSelected(null); setReviewId(id) }} onClose={() => setSelected(null)} onSelect={setSelected} />
       <ViolatorHistoryPanel
         open={!!historyTarget}
         onClose={() => setHistoryTarget(null)}

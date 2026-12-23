@@ -9,6 +9,7 @@ import { formatScanFailure, hasReadableLicense } from '../../../../utils/license
 import LicenseScanner from './LicenseScanner'
 import LicensePhotoUpload from './LicensePhotoUpload'
 import VehicleFields from './VehicleFields'
+import { legalBasisDetails } from './legalBasis'
 import {
   buildViolatorName, driverLicenseForSubmit, formatIssuedDate, formatIssuedTime, formatIssuedDateTime, prettyCategory,
 } from './helpers'
@@ -248,6 +249,28 @@ function ViolationRow({ vtype, checked, onToggle }) {
   )
 }
 
+export function SelectedLegalBasis({ selectedViolations }) {
+  if (!selectedViolations?.length) return null
+  return (
+    <section aria-label="Selected violations legal basis" style={{ marginTop: 12, padding: 12, borderRadius: 'var(--radius-md)', background: 'var(--slate-50)', border: '1px solid var(--color-border)' }}>
+      <h3 className="text-label" style={{ margin: '0 0 8px' }}>Legal basis</h3>
+      <div style={{ display: 'grid', gap: 8 }}>
+        {selectedViolations.map(type => {
+          const basis = legalBasisDetails(type)
+          return (
+            <div key={type.id} style={{ padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--white)', overflowWrap: 'anywhere' }}>
+              <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 3 }}>{type.name}</div>
+              <div className="text-caption">Law or ordinance: {basis.reference || 'Legal basis not yet specified.'}</div>
+              {basis.section && <div className="text-caption" style={{ marginTop: 2 }}>Section or provision: {basis.section}</div>}
+              {basis.sourceUrl && <a href={basis.sourceUrl} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-block', marginTop: 4, fontSize: 12 }}>View source</a>}
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 export function StepViolation({
   violationTypes, loadingTypes, typesError, onRetryTypes,
   selectedIds, toggleId, search, setSearch, totalPenalty,
@@ -256,6 +279,7 @@ export function StepViolation({
   const q = search.trim().toLowerCase()
   const filtered = violationTypes.filter(vt => !q || vt.name.toLowerCase().includes(q) || vt.code.toLowerCase().includes(q))
   const grouped = filtered.reduce((acc, vt) => { (acc[vt.category] ||= []).push(vt); return acc }, {})
+  const selectedViolations = violationTypes.filter(vt => selectedIds.includes(vt.id))
 
   return (
     <>
@@ -296,10 +320,13 @@ export function StepViolation({
         {errors.violations && <span className="field-error-text" role="alert" style={{ display: 'block', marginTop: 8 }}>{errors.violations}</span>}
 
         {selectedIds.length > 0 && (
-          <div className="ovr-total" aria-live="polite">
-            <span>{selectedIds.length} violation{selectedIds.length !== 1 ? 's' : ''} selected</span>
-            <strong>{peso(totalPenalty)}</strong>
-          </div>
+          <>
+            <div className="ovr-total" aria-live="polite">
+              <span>{selectedIds.length} violation{selectedIds.length !== 1 ? 's' : ''} selected</span>
+              <strong>{peso(totalPenalty)}</strong>
+            </div>
+            <SelectedLegalBasis selectedViolations={selectedViolations} />
+          </>
         )}
       </section>
 

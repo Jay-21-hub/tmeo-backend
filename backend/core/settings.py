@@ -183,6 +183,7 @@ REST_FRAMEWORK = {
         'anon':  '600/minute',
         'user':  '200/minute',
         'login': '300/minute',
+        'login_account': '10/minute',
     },
     # Number of trusted reverse proxies in front of Django (Render). None keeps the
     # legacy behaviour; see NUM_PROXIES below and the deployment guide.

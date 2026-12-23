@@ -6,7 +6,7 @@ from rest_framework.response import Response
 
 from audit.utils import log_action
 from .acknowledgment_views import StaffEndpoint
-from .acknowledgments import PaymentConflict, _actor, _current, _digest
+from .acknowledgments import PaymentConflict, _actor, _current, _digest, require_actionable
 from .attribution import record_assessor
 from .models import PreparationRequest, Violation
 from .serializers import ViolationDetailSerializer
@@ -32,6 +32,7 @@ def owned_ticket(pk, actor):
         v = Violation.objects.select_for_update().get(pk=pk)
     except Violation.DoesNotExist:
         raise NotFound('Assessment unavailable.')
+    require_actionable(v)
     if v.status != Violation.Status.PROCESSING or v.locked_by_id != actor.pk:
         raise PaymentConflict('Reopen this assessment from the queue.')
     return v

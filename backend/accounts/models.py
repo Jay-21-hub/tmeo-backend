@@ -22,23 +22,13 @@ class UserManager(BaseUserManager):
         extra_fields.setdefault('role',         CustomUser.Role.ADMIN)
         return self.create_user(email, password, **extra_fields)
 
-    # ── ID numbers ────────────────────────────────────────────────────────
-    # Format (unchanged): {hired_year}-{ROLE_CODE}-{sequence:04d}
-    #   e.g. 2024-ENF-0001, 2025-STF-0003, 2024-ADM-0001
-    # The sequence is per (hired_year, role code). The year is ALWAYS the
-    # account's original hired_year (never the promotion year), so a person
-    # who later changes role keeps the same year prefix.
+    # ID numbers keep the account's original hired year so a later role change does not change the year prefix.
 
     def role_code(self, role):
         return CustomUser.ROLE_CODES.get(role, 'USR')
 
     def reserved_id_numbers(self, prefix=None):
-        """Every ID that is, or ever was, issued through a role transition.
-
-        UserRoleHistory remembers both the ID a person LEFT and the ID they
-        ENTERED, even after the account row is changed or hard-deleted
-        (the ledger survives user deletion). These must never be issued again.
-        """
+        """IDs from any role transition stay reserved forever, even after the account is deleted."""
         qs_old = UserRoleHistory.objects.exclude(old_id_number='')
         qs_new = UserRoleHistory.objects.exclude(new_id_number='')
         if prefix:
@@ -59,31 +49,14 @@ class UserManager(BaseUserManager):
         )
 
     def _lock_id_sequence(self, prefix):
-        """Serialize ID allocation for one (year, role) prefix on PostgreSQL.
-
-        A transaction-scoped advisory lock: a second allocator for the same
-        prefix waits until the first transaction commits, then sees its row.
-        It only protects callers that generate AND save inside one
-        transaction.atomic() block. No-op on other backends (SQLite already
-        serializes writers); the unique constraint on id_number remains the
-        final safety net either way.
-        """
+        """Hold a transaction lock so two saves cannot take the same ID for one year and role."""
         conn = transaction.get_connection(using=self._db)
         if conn.vendor == 'postgresql' and conn.in_atomic_block:
             with conn.cursor() as cursor:
                 cursor.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', [f'tmeo_id_seq:{prefix}'])
 
     def generate_id_number(self, role, hired_year):
-        """
-        Next free ID number for (role, hired_year).
-
-        "Used" means assigned to a current account OR reserved by the
-        UserRoleHistory ledger, so a retired ID is never handed to anyone —
-        including the same person returning to an earlier role.
-
-        Call this inside the same transaction.atomic() as the save that
-        consumes the number (see AdminCreateUserSerializer.create).
-        """
+        """Next free ID for this role and hired year, skipping numbers already assigned or retired."""
         prefix = f"{hired_year}-{self.role_code(role)}-"
         self._lock_id_sequence(prefix)
 
@@ -102,33 +75,21 @@ class UserManager(BaseUserManager):
         return f"{prefix}{last_seq + 1:04d}"
 
     def generate_id_number_for_user(self, user, new_role):
-        """ID for `user` in `new_role`, using the account's ORIGINAL hired_year (D1)."""
+        """ID for the new role, using the account's original hired year."""
         return self.generate_id_number(new_role, user.hired_year)
 
-    # ── Badge numbers ─────────────────────────────────────────────────────
-    # Format: TE-0001, TE-0002 ... Sequential, assigned by the server, never
-    # reused. Independent of id_number (the login ID) and of hired_year/role.
+    # Server-assigned badge numbers are never reused and stay separate from the login ID.
     BADGE_PREFIX = 'TE-'
 
     def _lock_badge_sequence(self):
-        # Same pattern as _lock_id_sequence: transaction-scoped advisory lock
-        # on PostgreSQL; only protects generate-AND-save inside one atomic block.
+        # Hold a transaction lock so two saves cannot take the same badge number.
         conn = transaction.get_connection(using=self._db)
         if conn.vendor == 'postgresql' and conn.in_atomic_block:
             with conn.cursor() as cursor:
                 cursor.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ['tmeo_badge_seq'])
 
     def generate_badge_number(self):
-        """
-        Next free badge number (TE-0001, TE-0002, ...).
-
-        "Used" = held by ANY account (any role) OR recorded as an event-time
-        badge snapshot on a violation, so a badge that belonged to a deleted or
-        re-roled enforcer is never handed to someone else. Badges that do not
-        match the TE-#### format (legacy values) are ignored for sequencing.
-
-        Call inside the same transaction.atomic() as the save that uses it.
-        """
+        """Next free TE badge, skipping numbers still on an account or frozen on a violation."""
         from violations.models import Violation
 
         prefix = self.BADGE_PREFIX
@@ -175,22 +136,14 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         DECEASED    = 'deceased',    'Deceased'         
         COTERMINOUS = 'coterminous', 'Coterminous'      
 
-    # Duty Status — for real-time enforcer monitoring
     class DutyStatus(models.TextChoices):
-        OFF_DUTY = 'off_duty', 'Off Duty'   # Default
+        OFF_DUTY = 'off_duty', 'Off Duty'
         ON_DUTY  = 'on_duty',  'On Duty'
         ON_BREAK = 'on_break', 'On Break'
 
-    # Core fields
     id_number    = models.CharField(max_length=50, unique=True)
     full_name    = models.CharField(max_length=150)
-    # Separate name parts — full_name remains the canonical, always-populated
-    # field read across the codebase (audit, violations, notifications, JWT,
-    # exports). These are additive: they exist for the Edit User form and are
-    # composed back into full_name only at the serializer layer (see
-    # build_full_name below and UpdateUserSerializer/AdminCreateUserSerializer),
-    # never via a model-wide save() override, so unrelated saves (duty status,
-    # FCM token, password reset, etc.) can't accidentally clobber the name.
+    # Name parts exist for the edit form; full_name stays canonical and is rebuilt only in serializers so other saves cannot overwrite it.
     last_name    = models.CharField(max_length=100, blank=True)
     first_name   = models.CharField(max_length=100, blank=True)
     middle_name  = models.CharField(max_length=100, blank=True)
@@ -203,7 +156,6 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     )
 
 
-    # Employment
     hired_year         = models.IntegerField(default=current_year)
     employment_status  = models.CharField(
         max_length=20,
@@ -211,7 +163,6 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         default=EmploymentStatus.ACTIVE
     )
 
-    # Duty monitoring (Enforcer)
     duty_status      = models.CharField(
         max_length=20,
         choices=DutyStatus.choices,
@@ -220,11 +171,9 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     duty_status_updated_at = models.DateTimeField(null=True, blank=True)
     break_started_at       = models.DateTimeField(null=True, blank=True)
 
-    # Enforcer-specific
     badge_number  = models.CharField(max_length=50,  blank=True, null=True)
     assigned_area = models.CharField(max_length=200, blank=True, null=True)
 
-    # Government-standard personal info
     class CivilStatus(models.TextChoices):
         SINGLE    = 'single',    'Single'
         MARRIED   = 'married',   'Married'
@@ -241,13 +190,10 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         null=True
     )
 
-    # Profile photo
     profile_photo = models.ImageField(upload_to='profiles/', null=True, blank=True)
 
-    # FCM Push Notifications
     fcm_token = models.CharField(max_length=500, blank=True, null=True)
 
-    # System fields
     is_active   = models.BooleanField(default=True)
     is_staff    = models.BooleanField(default=False)
     date_joined = models.DateTimeField(default=timezone.now)
@@ -269,7 +215,6 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     def __str__(self):
         return f'{self.id_number} — {self.full_name} ({self.get_role_display()})'
 
-    # Role properties
     @property
     def is_admin(self):
         return self.role == self.Role.ADMIN
@@ -282,7 +227,6 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     def is_enforcer(self):
         return self.role == self.Role.ENFORCER
 
-    # Employment status properties
     @property
     def is_currently_active(self):
         return self.employment_status == self.EmploymentStatus.ACTIVE
@@ -300,7 +244,6 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         ]
         return self.employment_status in separated
 
-    # Duty status properties
     @property
     def is_on_duty(self):
         return self.duty_status == self.DutyStatus.ON_DUTY
@@ -311,12 +254,7 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
 
 
 def build_full_name(last_name, first_name, middle_name=''):
-    """
-    Compose the canonical full_name from separate name parts.
-    Format: "Last, First Middle" (Middle only included if present).
-    Kept as a free function (not a model method) so it can be reused by
-    serializers and the data migration without importing the model there.
-    """
+    """Builds "Last, First Middle" so serializers and data migrations share one format."""
     last_name   = (last_name or '').strip()
     first_name  = (first_name or '').strip()
     middle_name = (middle_name or '').strip()
@@ -331,24 +269,7 @@ def build_full_name(last_name, first_name, middle_name=''):
 
 
 class UserRoleHistory(models.Model):
-    """
-    Append-only ledger of role / ID-number transitions of ONE account.
-
-    One row = one completed transition of a person (CustomUser.id never
-    changes) from `old_role` / `old_id_number` to `new_role` / `new_id_number`
-    at `effective_at`. It answers: what role/ID did they leave, what did they
-    enter, when, and who did it.
-
-    It is NOT a copy of the user table and it is NOT created for ordinary
-    profile edits. The only writer is accounts.services.change_user_role
-    (Phase 5), and no row is ever invented for existing users: an account
-    with no row simply has never changed role.
-
-    Both IDs are permanently reserved (see UserManager.reserved_id_numbers).
-    `user` and `changed_by` are PROTECT (Phase 4, HD-B): an account that
-    appears in the ledger has role history and cannot be hard-deleted. The
-    reservation itself is stored as plain id-number text, not via the FK.
-    """
+    """Append-only ledger of one account's role and ID changes; both IDs stay reserved and the account cannot be hard-deleted."""
     user = models.ForeignKey(
         CustomUser, on_delete=models.PROTECT, null=True, blank=True,
         related_name='role_history',
@@ -379,8 +300,7 @@ class UserRoleHistory(models.Model):
             models.Index(fields=['new_id_number']),
         ]
         constraints = [
-            # An ID can be retired by at most one transition, and introduced
-            # by at most one transition (IDs are never reissued).
+            # Each ID can leave or enter in only one transition, so a number is never reissued.
             models.UniqueConstraint(fields=['old_id_number'], name='uniq_role_history_old_id'),
             models.UniqueConstraint(fields=['new_id_number'], name='uniq_role_history_new_id'),
         ]

@@ -30,7 +30,6 @@ class AuditLog(models.Model):
     timestamp   = models.DateTimeField(auto_now_add=True)
     details     = models.JSONField(null=True, blank=True)
 
-    # ── Target being acted on (what record this log entry is about) ──────
     target_type = models.CharField(
         max_length=50, blank=True, default='',
         help_text="e.g. 'Violation', 'User', 'Schedule' — the model/entity affected.",
@@ -40,17 +39,12 @@ class AuditLog(models.Model):
         help_text="Primary key (or natural id, e.g. ticket number) of the affected record.",
     )
 
-    # ── Before/after diff for UPDATE actions ──────────────────────────────
     changes = models.JSONField(
         null=True, blank=True,
         help_text="{'field': {'before': ..., 'after': ...}} — only changed fields.",
     )
 
-    # ── Event-time actor identity (Role Evolution, Phase 1) ──────────────
-    # `user` stays the stable FK (the person). These freeze who the actor
-    # WAS when the action happened, so a later name/role/ID change cannot
-    # rewrite history. NULL + source='unknown' on legacy rows: the identity
-    # at the time cannot be proven from existing data.
+    # Freezes the actor's name, role, and ID at the time of the action so later account changes cannot rewrite the log.
     actor_name_snapshot = models.CharField(max_length=150, null=True, blank=True, editable=False)
     actor_role_snapshot = models.CharField(
         max_length=20, choices=CustomUser.Role.choices, null=True, blank=True, editable=False,
@@ -60,11 +54,11 @@ class AuditLog(models.Model):
         max_length=10, choices=SnapshotSource.choices, default=SnapshotSource.UNKNOWN, editable=False,
     )
 
-    # ── Client / request device info (parsed from User-Agent) ─────────────
+    # Device, OS, and browser parsed from the request User-Agent.
     user_agent = models.TextField(blank=True, default='')
-    device     = models.CharField(max_length=30, blank=True, default='')   # Desktop / Mobile / Tablet
-    os         = models.CharField(max_length=50, blank=True, default='')   # Windows 10, macOS, Android, iOS...
-    browser    = models.CharField(max_length=50, blank=True, default='')   # Chrome 120, Safari, Firefox...
+    device     = models.CharField(max_length=30, blank=True, default='')
+    os         = models.CharField(max_length=50, blank=True, default='')
+    browser    = models.CharField(max_length=50, blank=True, default='')
 
     class Meta:
         ordering = ['-timestamp']

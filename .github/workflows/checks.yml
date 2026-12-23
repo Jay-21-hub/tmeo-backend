@@ -1,0 +1,110 @@
+name: TMEO checks
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tmeo-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-sqlite:
+    name: Backend checks (isolated SQLite)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend requirements
+        run: python -m pip install -r requirements.txt
+      - name: Django system checks
+        run: python manage.py check --settings=core.test_settings
+      - name: Critical backend regression tests
+        run: >-
+          python manage.py test
+          accounts.test_login_security
+          violations.test_offline_sync
+          violations.tests.OfflineSyncIdempotency
+          enforcers.test_schedule_operational_area
+          reports.tests
+          --settings=core.test_settings
+
+  backend-postgres:
+    name: PostgreSQL critical workflow tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: tmeo_ci
+          POSTGRES_USER: tmeo_ci
+          POSTGRES_PASSWORD: tmeo_ci_test_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tmeo_ci -d tmeo_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      TEST_PG_HOST: 127.0.0.1
+      TEST_PG_PORT: '5432'
+      TEST_PG_NAME: tmeo_ci
+      TEST_PG_USER: tmeo_ci
+      TEST_PG_PASSWORD: tmeo_ci_test_only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend requirements
+        run: python -m pip install -r requirements.txt
+      - name: PostgreSQL-backed critical workflow tests
+        run: >-
+          python manage.py test
+          violations.test_offline_sync
+          violations.tests.OfflineSyncIdempotency
+          violations.test_settlement
+          violations.test_disputes
+          violations.test_license_receiving
+          violations.test_receipt_integrity
+          enforcers.test_schedule_operational_area
+          enforcers.test_assigned_geofence
+          enforcers.test_geofence_incidents
+          --settings=core.test_settings_pg
+
+  frontend:
+    name: Frontend tests and production build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Frontend tests
+        run: npm test -- --maxWorkers=2
+      - name: Production build
+        run: npm run build

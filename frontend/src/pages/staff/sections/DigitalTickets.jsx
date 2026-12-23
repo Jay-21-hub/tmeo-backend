@@ -16,6 +16,7 @@ import usePrintConfirmation from '../../../components/print/usePrintConfirmation
 import { buildReceiptTicket } from './assessment/receiptTicket'
 import { shown, orNumberDisplay, receivedByDisplay, withReason } from './assessment/ticketDisplay'
 import { API } from '../../../constants'
+import ViolationDispute, { DisputeAction } from '../../shared/ViolationDispute'
 import './DigitalTickets.css'
 
 const formatCurrency = (val) => {
@@ -265,6 +266,7 @@ function TicketDetailModal({ ticket, printing, onClose, onPrint }) {
    MAIN
 ══════════════════════════════════════════════════════════════ */
 export default function DigitalTickets() {
+  const [reviewId, setReviewId] = useState(null)
   const toast = useToast()
   const [tickets, setTickets] = useState([])
   const [stats, setStats] = useState({ total: 0, today: 0, printed: 0 })
@@ -448,6 +450,8 @@ export default function DigitalTickets() {
 
   return (
     <div className="dt">
+      {reviewId && <ViolationDispute key={reviewId} id={reviewId} onClose={() => setReviewId(null)}
+        onSaved={() => { setReviewId(null); fetchData() }} />}
       <PageHeader
         title="Digital Tickets"
         action={(
@@ -528,7 +532,7 @@ export default function DigitalTickets() {
                     <p className="dt-sub">{vehicleSecondary(t)}</p>
                   </td>
                   <td><span className="dt-fine">{formatCurrency(t.penalty_amount)}</span></td>
-                  <td className="dt-status"><StatusBadge status={t.status} /></td>
+                  <td className="dt-status"><StatusBadge status={t.status} /><DisputeAction ticket={t} onOpen={setReviewId} /></td>
                   <td>{renderDates(t)}</td>
                   <td>{renderActions(t)}</td>
                 </tr>
@@ -549,7 +553,7 @@ export default function DigitalTickets() {
             <div key={t.id} className="dt-tcard">
               <div className="dt-tcard-top">
                 <span className="dt-id">#{t.id}</span>
-                <span className="dt-status"><StatusBadge status={t.status} /></span>
+                <span className="dt-status"><StatusBadge status={t.status} /><DisputeAction ticket={t} onOpen={setReviewId} /></span>
               </div>
               <p className="dt-name">{t.violator_name || '—'}</p>
               {renderRepeat(t)}

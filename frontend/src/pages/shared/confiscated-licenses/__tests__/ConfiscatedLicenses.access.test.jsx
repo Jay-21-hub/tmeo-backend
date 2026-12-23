@@ -17,7 +17,7 @@ afterEach(cleanup)
 
 const nav = (role) => {
   render(<Sidebar page="dashboard" setPage={() => {}} role={role} onLogout={() => {}} isOpen collapsed={false} onToggleCollapse={() => {}} />)
-  return screen.queryByRole('button', { name: /confiscated licenses/i })
+  return screen.queryByRole('button', { name: /license custody/i })
 }
 
 describe('module access', () => {
@@ -34,7 +34,8 @@ describe('module access', () => {
 
   it.each(['staff', 'admin'])('%s sees the Confiscated Licenses page', async (role) => {
     render(<ConfiscatedLicenses role={role} />)
-    expect(await screen.findByRole('heading', { name: 'Confiscated Licenses' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Licenses in Custody' })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /reported only/i })).toBeTruthy()
   })
 })
 
@@ -51,8 +52,8 @@ describe('sidebar integration', () => {
 describe('shell wiring', () => {
   const read = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8')
   it('Staff and Admin dashboards route "custody" with their own role; Enforcer dashboard never mounts it', () => {
-    expect(read('../../../staff/StaffDashboard.jsx')).toMatch(/case 'custody': return <ConfiscatedLicenses role="staff" \/>/)
-    expect(read('../../../admin/AdminDashboard.jsx')).toMatch(/case 'custody':\s+return <ConfiscatedLicenses role="admin" \/>/)
+    expect(read('../../../staff/StaffDashboard.jsx')).toMatch(/return <ConfiscatedLicenses role="staff"/)
+    expect(read('../../../admin/AdminDashboard.jsx')).toMatch(/return <ConfiscatedLicenses role="admin"/)
     expect(read('../../../enforcer/EnforcerDashboard.jsx')).not.toMatch(/confiscated/i)
   })
 })

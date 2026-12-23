@@ -132,11 +132,12 @@ export function driverLicenseForSubmit(form) {
 }
 
 /** multipart body for POST /api/violations/create/ (ViolationDetailSerializer). */
-export function buildOvrFormData(form, selectedIds) {
+export function buildOvrFormData(form, selectedIds, clientOfflineId = '') {
   const fd = new FormData()
   const put = (key, value) => fd.append(key, value ?? '')
 
   put('source', 'enforcer_ovr')            // backend forces this for enforcers anyway
+  if (clientOfflineId) put('client_offline_id', clientOfflineId)
   put('ovr_number', form.ovr_number.trim())
   put('violator_name', buildViolatorName(form))
   put('license_number', driverLicenseForSubmit(form))

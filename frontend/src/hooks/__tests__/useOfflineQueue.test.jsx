@@ -41,6 +41,17 @@ describe('user scoping', () => {
     expect(queue()[0].owner_user_id).toBe(1)
   })
 
+  it('add() reports local persistence failure and does not claim the report was queued', () => {
+    login(ENF_A)
+    const { result } = renderHook(() => useOfflineQueue())
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    let outcome
+    act(() => { outcome = result.current.add(item('offline_quota')) })
+    expect(outcome).toEqual({ saved: false })
+    expect(queue()).toEqual([])
+    setItem.mockRestore()
+  })
+
   it('A queues, B logs in: nothing is POSTed and the item is quarantined, not deleted', async () => {
     localStorage.setItem('tmeo_offline_reports', JSON.stringify([item('offline_1', { owner_user_id: 1 })]))
     login(ENF_B)
@@ -106,6 +117,30 @@ describe('user scoping', () => {
     await waitFor(() => expect(queue()[0].syncStatus).toBe('synced'))
     expect(queue()[0].owner_user_id).toBe(1)
     expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it('network interruption leaves the entry failed and retry reuses its idempotency key', async () => {
+    localStorage.setItem('tmeo_offline_reports', JSON.stringify([item('offline_retry', { owner_user_id: 1 })]))
+    login(ENF_A)
+    post.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({ data: { id: 22 } })
+    const { result } = renderHook(() => useOfflineQueue())
+    await waitFor(() => expect(queue()[0].syncStatus).toBe('failed'))
+    expect(queue()[0].client_offline_id).toBe('offline_retry')
+    await act(async () => { result.current.retry('offline_retry'); await new Promise(r => setTimeout(r, 30)) })
+    await waitFor(() => expect(queue()[0].syncStatus).toBe('synced'))
+    const createCalls = post.mock.calls.filter(([url]) => url.includes('create'))
+    expect(createCalls).toHaveLength(2)
+    expect(createCalls.map(([, body]) => body.client_offline_id)).toEqual(['offline_retry', 'offline_retry'])
+  })
+
+  it('server conflict or validation rejection remains failed in the queue, never synced', async () => {
+    localStorage.setItem('tmeo_offline_reports', JSON.stringify([item('offline_rejected', { owner_user_id: 1 })]))
+    login(ENF_A)
+    post.mockRejectedValue(Object.assign(new Error('rejected'), { response: { status: 409 } }))
+    renderHook(() => useOfflineQueue())
+    await waitFor(() => expect(queue()[0].syncStatus).toBe('failed'))
+    expect(queue()[0]).toMatchObject({ id: 'offline_rejected', syncError: 'rejected', client_offline_id: 'offline_rejected' })
+    expect(queue()).toHaveLength(1)
   })
 
   it('D) new properly stamped A item: B cannot sync it', async () => {

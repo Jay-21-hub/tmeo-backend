@@ -4,6 +4,7 @@ import { useNavigate, Link } from 'react-router-dom'
 import api from '../../services/api'
 import { API, ROLES } from '../../constants'
 import { isInstalledPwa } from '../../utils/pwaDisplay'
+import { loginFailureMessage } from './loginFeedback'
 import tmeoSeal from '../../assets/tmeo-seal.png'
 import tmeoBg from '../../assets/tmeo-office.jpg'
 import { Eye, EyeOff, User, Lock, ArrowRight, ArrowLeft, Loader2, AlertCircle, X, Send, CheckCircle2 } from 'lucide-react'
@@ -215,8 +216,8 @@ export default function LoginPage() {
       if (user.role === ROLES.ADMIN) navigate('/admin')
       else if (user.role === ROLES.STAFF) navigate('/staff')
       else navigate('/enforcer')
-    } catch {
-      setError('Invalid credentials. Please verify your ID and password.')
+    } catch (err) {
+      setError(loginFailureMessage(err))
     } finally { setLoading(false) }
   }
 

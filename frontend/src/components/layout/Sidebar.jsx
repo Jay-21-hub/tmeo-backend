@@ -1,16 +1,31 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
   LayoutDashboard, FileText, Map, Navigation, Users, ListChecks,
   BarChart2, UserCog, Ticket, ClipboardList, LogOut,
   TrendingUp, ShieldCheck, MapPin, Send, RefreshCw, Camera,
   ChevronsLeft, ChevronsRight, Car, Menu, Archive, IdCard,
-  ChevronRight, UsersRound, CalendarRange, MapPinned,
+  ChevronRight, UsersRound, CalendarRange, MapPinned, History, Inbox, PackageCheck,
 } from 'lucide-react'
 import tmeoLogo from '../../assets/TMEO_ICON.jpg'
 import { useBreakpoint } from '../../hooks/useBreakpoint'
 import './Sidebar.css'
 
+// Preserve the existing named export used by sidebar consumers.
+// eslint-disable-next-line react-refresh/only-export-components
 export const ENFORCER_NAV_CHILD_KEYS = ['enforcers', 'enforcers-scheduling', 'operational-areas']
+
+function custodyGroup(admin = false) {
+  return {
+    type: 'group', id: 'license-custody', icon: IdCard, label: 'License Custody',
+    children: [
+      ...(admin ? [{ key: 'custody-overview', icon: LayoutDashboard, label: 'Custody Overview' }] : []),
+      { key: 'custody-receive', icon: Inbox, label: 'Receive License' },
+      { key: 'custody', icon: IdCard, label: 'Licenses in Custody' },
+      { key: 'custody-release', icon: PackageCheck, label: 'Release License' },
+      { key: 'custody-history', icon: History, label: 'Custody History' },
+    ],
+  }
+}
 
 const navMap = {
   admin: [
@@ -18,7 +33,7 @@ const navMap = {
     { key: 'violations', icon: FileText, label: 'Violation Records' },
     { key: 'gis', icon: Map, label: 'GIS Violation Map' },
     { key: 'gps', icon: Navigation, label: 'GPS Enforcer Tracking' },
-    { key: 'custody', icon: IdCard, label: 'Confiscated Licenses' },
+    custodyGroup(true),
     { key: 'reports', icon: BarChart2, label: 'Reports' },
     { key: 'analytics', icon: TrendingUp, label: 'Analytics' },
     {
@@ -43,7 +58,7 @@ const navMap = {
     { key: 'pending', icon: ClipboardList, label: 'Pending Violations' },
     { key: 'assessment', icon: FileText, label: 'Assessment Form' },
     { key: 'tickets', icon: Ticket, label: 'Digital Tickets' },
-    { key: 'custody', icon: IdCard, label: 'Confiscated Licenses' },
+    custodyGroup(),
   ],
   enforcer: [
     { key: 'dashboard', icon: LayoutDashboard, label: 'Dashboard' },
@@ -67,13 +82,17 @@ export default function Sidebar({ page, setPage, role, onLogout, isOpen, onClose
   const { isMobile } = useBreakpoint()
   const navItems = navMap[role] || []
   const isCollapsed = !isMobile && collapsed
-  const enforcerChildActive = ENFORCER_NAV_CHILD_KEYS.includes(page)
-  const [enforcerGroupOpen, setEnforcerGroupOpen] = useState(enforcerChildActive)
-  const [collapsedFlyout, setCollapsedFlyout] = useState(false)
+  const activeGroup = navItems.find(item => item.children?.some(child => child.key === page))?.id
+  const [openGroups, setOpenGroups] = useState(() => activeGroup ? { [activeGroup]: true } : {})
+  const [flyout, setFlyout] = useState(null)
 
-  useEffect(() => {
-    if (enforcerChildActive) setEnforcerGroupOpen(true)
-  }, [enforcerChildActive, page])
+  const context = [role, page, isCollapsed].join('/')
+  const [previousContext, setPreviousContext] = useState(context)
+  if (previousContext !== context) {
+    setPreviousContext(context)
+    if (activeGroup && !openGroups[activeGroup]) setOpenGroups({ ...openGroups, [activeGroup]: true })
+    setFlyout(null)
+  }
 
   const sidebarClass = [
     'sidebar',
@@ -86,28 +105,38 @@ export default function Sidebar({ page, setPage, role, onLogout, isOpen, onClose
   const goTo = (key) => {
     setPage(key)
     if (isMobile) onClose?.()
-    setCollapsedFlyout(false)
+    setFlyout(null)
   }
 
   const renderGroup = (item) => {
     const childActive = item.children.some((c) => c.key === page)
-    const groupOpen = isCollapsed ? collapsedFlyout : enforcerGroupOpen
+    const groupOpen = isCollapsed ? flyout?.id === item.id : !!openGroups[item.id]
     const submenuId = `submenu-${item.id}`
 
-    const onParentClick = () => {
+    const onParentClick = (event) => {
       if (isCollapsed) {
-        setCollapsedFlyout((v) => !v)
+        const { top, right } = event.currentTarget.getBoundingClientRect()
+        setFlyout(groupOpen ? null : { id: item.id, top: Math.max(8, Math.min(top, window.innerHeight - 300)), left: right + 8 })
       } else {
-        setEnforcerGroupOpen((v) => !v)
+        setOpenGroups(groups => ({ ...groups, [item.id]: !groupOpen }))
       }
     }
 
     return (
-      <div key={item.id} className={`sidebar-group ${childActive ? 'is-child-active' : ''}`}>
+      <div key={item.id} className={`sidebar-group ${childActive ? 'is-child-active' : ''}`}
+        onBlur={e => { if (isCollapsed && !e.currentTarget.contains(e.relatedTarget)) setFlyout(null) }}
+        onKeyDown={e => {
+          if (e.key !== 'Escape' || !groupOpen) return
+          e.stopPropagation()
+          e.currentTarget.querySelector('.sidebar-group-toggle').focus()
+          if (isCollapsed) setFlyout(null)
+          else setOpenGroups(groups => ({ ...groups, [item.id]: false }))
+        }}>
         <button
           type="button"
           className={`sidebar-link sidebar-group-toggle ${childActive ? 'is-parent-active' : ''}`}
           onClick={onParentClick}
+          aria-label={item.label}
           aria-expanded={groupOpen}
           aria-controls={submenuId}
           title={isCollapsed ? item.label : undefined}
@@ -126,6 +155,8 @@ export default function Sidebar({ page, setPage, role, onLogout, isOpen, onClose
           id={submenuId}
           className={`sidebar-submenu ${groupOpen ? 'is-open' : ''} ${isCollapsed ? 'sidebar-submenu--flyout' : ''}`}
           aria-hidden={!groupOpen}
+          inert={!groupOpen}
+          style={isCollapsed && groupOpen ? { top: flyout.top, left: flyout.left } : undefined}
         >
           {item.children.map((child) => {
             const active = page === child.key
@@ -167,7 +198,7 @@ export default function Sidebar({ page, setPage, role, onLogout, isOpen, onClose
   }
 
   const content = (
-    <aside className={sidebarClass} aria-label="Main navigation">
+    <aside className={sidebarClass} aria-label="Main navigation" inert={isMobile && !isOpen}>
       <div className="sidebar-brand">
         <div className="sidebar-brand-row">
           <div className="sidebar-logo-frame">
@@ -232,7 +263,7 @@ export default function Sidebar({ page, setPage, role, onLogout, isOpen, onClose
                 aria-current={active ? 'page' : undefined}
               >
                 <span className="bottom-nav-icon">{renderNavIcon(icon, active, 18)}</span>
-                <span>{item.type === 'group' ? 'Enforcers' : label}</span>
+                <span>{label}</span>
               </button>
             )
           })}

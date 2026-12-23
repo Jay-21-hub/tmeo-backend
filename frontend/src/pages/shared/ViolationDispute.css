@@ -1,0 +1,13 @@
+.vio-link { display:block; cursor:pointer; border:0; background:transparent; color:var(--blue-600); font:inherit; font-size:12px; line-height:1.4; font-weight:600; padding:4px 0; white-space:normal; text-decoration:underline; }
+.vio-open { color:#92400e; }
+.vio-declined, .vio-review [role="alert"] { color:var(--danger-600); }
+.vio-review { display:grid; gap:14px; font-size:14px; line-height:1.55; overflow-wrap:anywhere; }
+.vio-review p { margin:4px 0; white-space:pre-wrap; }
+.vio-review small { display:block; color:var(--slate-600); }
+.vio-review article { padding:12px 14px; border-left:3px solid var(--blue-600); background:var(--slate-50); }
+.vio-review label { display:grid; gap:6px; font-weight:600; }
+.vio-review textarea { width:100%; padding:10px; font:inherit; font-weight:400; border:1px solid var(--slate-300); border-radius:8px; resize:vertical; }
+.vio-review .vio-notice { background:#fffbeb; color:#854d0e; padding:10px; border-radius:8px; }
+.vio-evidence { display:flex; gap:8px; flex-wrap:wrap; color:var(--slate-600); }
+.vio-evidence img { width:90px; height:72px; object-fit:cover; border-radius:6px; }
+.modal-panel:has(.vio-review) .modal-footer { flex-wrap:wrap; }

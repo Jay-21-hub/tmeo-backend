@@ -176,6 +176,57 @@ class GenerateReportView(APIView):
         return Response(payload)
 
 
+def _spreadsheet_safe(value):
+    """Keep user supplied text from being evaluated as a spreadsheet formula."""
+    if isinstance(value, str) and value.lstrip(' \t\r\n').startswith(('=', '+', '-', '@')):
+        return "'" + value
+    return value
+
+
+class ExportGeneratedReportView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrStaff]
+
+    def get(self, request, file_format):
+        import csv
+        from io import StringIO
+        from django.http import HttpResponse
+        from .services import FilterError, generate_report
+
+        if file_format not in ('csv', 'xlsx'):
+            return Response({'error': 'Unsupported export format.'}, status=400)
+        try:
+            payload = generate_report(request.query_params.get('type', ''), request.query_params, request.user)
+        except FilterError as exc:
+            return Response({'error': str(exc)}, status=400)
+
+        meta = payload['meta']
+        filename = f"{meta['report']}-report.{file_format}"
+        if file_format == 'csv':
+            # UTF-8 BOM makes Excel detect Unicode correctly; csv.writer handles
+            # commas, quotes, and embedded newlines using standard CSV quoting.
+            buffer = StringIO(newline='')
+            buffer.write('\ufeff')
+            writer = csv.writer(buffer, lineterminator='\r\n')
+            columns = meta['columns']
+            writer.writerow([c['label'] for c in columns])
+            for row in payload['rows']:
+                writer.writerow([_spreadsheet_safe(row.get(c['key'])) for c in columns])
+            response = HttpResponse(buffer.getvalue(), content_type='text/csv; charset=utf-8')
+        else:
+            from openpyxl import Workbook
+            wb = Workbook()
+            ws = wb.active
+            ws.title = 'Report'
+            columns = meta['columns']
+            ws.append([c['label'] for c in columns])
+            for row in payload['rows']:
+                ws.append([_spreadsheet_safe(row.get(c['key'])) for c in columns])
+            response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+            wb.save(response)
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
+
 import openpyxl
 from openpyxl.utils import get_column_letter
 from reportlab.lib.pagesizes import letter

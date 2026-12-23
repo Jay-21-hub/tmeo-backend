@@ -53,7 +53,7 @@ describe('CustodyDetail — content', () => {
     setup('staff', detailOf(), [])
     await screen.findByRole('heading', { name: 'JUAN DELA CRUZ' })
     expect(screen.getByText(/no custody actions have been recorded yet/i)).toBeTruthy()
-    expect(screen.queryByText(/payment status/i)).toBeNull()
+    expect(screen.getByText('Payment status').nextElementSibling.textContent).toBe('Not recorded')
     expect(screen.queryByText(/initial confiscation/i)).toBeNull()
   })
 
@@ -125,7 +125,7 @@ describe('CustodyDetail — states', () => {
     const onBack = vi.fn()
     render(<CustodyDetail role="staff" recordKey="v404" onBack={onBack} />)
     expect(await screen.findByText('Record not found')).toBeTruthy()
-    fireEvent.click(btn(/back to confiscated licenses/i))
+    fireEvent.click(btn(/back to licenses in custody/i))
     expect(onBack).toHaveBeenCalled()
   })
 
@@ -300,18 +300,26 @@ describe('CustodyDetail — Release flow', () => {
     await screen.findByRole('heading', { name: 'JUAN DELA CRUZ' })
     fireEvent.click(btn('Release License'))
   }
+  const review = () => within(dialog()).getByRole('button', { name: 'Review and Confirm' })
   const confirm = () => within(dialog()).getByRole('button', { name: 'Release License' })
+  const confirmHandover = () => {
+    fireEvent.click(review())
+    expect(confirm().disabled).toBe(true)
+    fireEvent.click(within(dialog()).getByRole('checkbox', { name: /physic.*handed over/i }))
+  }
 
   it('requires the fields the backend requires, and only those', async () => {
     await open()
-    expect(confirm().disabled).toBe(true)
+    expect(review().disabled).toBe(true)
     fireEvent.change(within(dialog()).getByLabelText(/^released to/i), { target: { value: 'Juan Dela Cruz' } })
-    expect(confirm().disabled).toBe(true)
+    expect(review().disabled).toBe(true)
     fireEvent.change(within(dialog()).getByLabelText(/claimant id type/i), { target: { value: 'passport' } })
-    expect(confirm().disabled).toBe(true)
+    expect(review().disabled).toBe(true)
     fireEvent.change(within(dialog()).getByLabelText(/authorization reference/i), { target: { value: '   ' } })
-    expect(confirm().disabled).toBe(true)
+    expect(review().disabled).toBe(true)
     fireEvent.change(within(dialog()).getByLabelText(/authorization reference/i), { target: { value: 'SPA-2024-7' } })
+    expect(review().disabled).toBe(false)
+    confirmHandover()
     expect(confirm().disabled).toBe(false)
   })
 
@@ -324,17 +332,18 @@ describe('CustodyDetail — Release flow', () => {
     fireEvent.change(within(dialog()).getByLabelText(/authorization reference/i), { target: { value: ' SPA-2024-7 ' } })
     fireEvent.change(within(dialog()).getByLabelText(/remarks/i), { target: { value: ' Returned to owner. ' } })
     expect(within(dialog()).getByLabelText(/last 4 characters/i).value).toBe('ab12')
+    confirmHandover()
     fireEvent.click(confirm())
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
     const [url, body] = post.mock.calls[0]
     expect(url).toBe('/api/violations/confiscated-licenses/v1/release/')
     expect(body).toMatchObject({
       expected_version: 4, released_to_name: 'Juan Dela Cruz', claimant_id_type: 'umid', claimant_id_last4: 'ab12',
-      authorization_reference: 'SPA-2024-7', release_remarks: 'Returned to owner.',
+      authorization_reference: 'SPA-2024-7', release_remarks: 'Returned to owner.', physical_confirmation: true,
     })
     expect(Object.keys(body).sort()).toEqual([
       'authorization_reference', 'claimant_id_last4', 'claimant_id_type', 'client_request_id',
-      'expected_version', 'release_remarks', 'released_to_name',
+      'expected_version', 'physical_confirmation', 'release_remarks', 'released_to_name',
     ])
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('License released.'))
   })
@@ -345,10 +354,27 @@ describe('CustodyDetail — Release flow', () => {
     fireEvent.change(within(dialog()).getByLabelText(/^released to/i), { target: { value: 'Juan' } })
     fireEvent.change(within(dialog()).getByLabelText(/claimant id type/i), { target: { value: 'other' } })
     fireEvent.change(within(dialog()).getByLabelText(/authorization reference/i), { target: { value: 'x' } })
+    confirmHandover()
     fireEvent.click(confirm())
     expect(await within(dialog()).findByText('Enter the authorization reference.')).toBeTruthy()
     expect(within(dialog()).getByText(/at most the last 4/i)).toBeTruthy()
     expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it('retries an unknown release outcome with the identical request ID and handover confirmation', async () => {
+    await open()
+    post.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({ data: detailOf({ status: 'released', version: 5, replayed: true }) })
+    fireEvent.change(within(dialog()).getByLabelText(/^released to/i), { target: { value: 'Juan' } })
+    fireEvent.change(within(dialog()).getByLabelText(/claimant id type/i), { target: { value: 'other' } })
+    fireEvent.change(within(dialog()).getByLabelText(/authorization reference/i), { target: { value: 'AUTH-1' } })
+    confirmHandover()
+    fireEvent.click(confirm())
+    await within(dialog()).findByText(/action may not have been saved/i)
+    expect(within(dialog()).getByRole('button', { name: 'Back' }).disabled).toBe(true)
+    fireEvent.click(confirm())
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(post.mock.calls[1][1]).toEqual(post.mock.calls[0][1])
+    expect(post.mock.calls[1][1].physical_confirmation).toBe(true)
   })
 
   it('already_released closes the dialog and reloads instead of retrying', async () => {
@@ -357,6 +383,7 @@ describe('CustodyDetail — Release flow', () => {
     fireEvent.change(within(dialog()).getByLabelText(/^released to/i), { target: { value: 'Juan' } })
     fireEvent.change(within(dialog()).getByLabelText(/claimant id type/i), { target: { value: 'other' } })
     fireEvent.change(within(dialog()).getByLabelText(/authorization reference/i), { target: { value: 'x' } })
+    confirmHandover()
     fireEvent.click(confirm())
     await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('This license was already released.'))
     expect(screen.queryByRole('dialog')).toBeNull()

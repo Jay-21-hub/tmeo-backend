@@ -42,14 +42,14 @@ describe('CustodyList — Staff', () => {
   it('loads with the In Custody tab, real status filter and paging params', async () => {
     render(<Harness />)
     await screen.findByText('JUAN DELA CRUZ')
-    expect(lastListParams(get)).toEqual({ status: 'confiscated', page: 1, page_size: 10 })
+    expect(lastListParams(get)).toEqual({ status: 'held', page: 1, page_size: 10 })
   })
 
-  it('shows only the three Staff tabs, with counts from the summary endpoint (never the active tab)', async () => {
+  it('shows the four Staff tabs, with counts from the summary endpoint (never the active tab)', async () => {
     render(<Harness />)
     await screen.findByText('JUAN DELA CRUZ')
     const tabs = screen.getAllByRole('tab').map((t) => t.textContent)
-    expect(tabs).toEqual(['In Custody7', 'Ready for Release3', 'Released2'])
+    expect(tabs).toEqual(['In Custody6', 'Ready for Release3', 'Released2', 'Reported only1'])
     expect(screen.queryByRole('tab', { name: /all records/i })).toBeNull()
     expect(lastSummaryParams(get)).toEqual({})
   })
@@ -62,10 +62,12 @@ describe('CustodyList — Staff', () => {
     expect(lastListParams(get).include_excluded).toBeUndefined()
   })
 
-  it('has no payment column (the backend does not supply one)', async () => {
+  it('shows the payment column and filters on the server', async () => {
     render(<Harness />)
     await screen.findByText('JUAN DELA CRUZ')
-    expect(screen.queryByRole('columnheader', { name: /payment/i })).toBeNull()
+    expect(screen.getByRole('columnheader', { name: /payment/i })).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Payment status'), { target: { value: 'paid' } })
+    await waitFor(() => expect(lastListParams(get).payment).toBe('paid'))
   })
 
   it('switching tabs requests that status and resets to page 1', async () => {
@@ -105,17 +107,17 @@ describe('CustodyList — Staff', () => {
     await waitFor(() => expect(lastListParams(get).search).toBe('OVR-1'))
   })
 
-  it('maps record type and date range to legacy / date_from / date_to', async () => {
+  it('maps record type and date range to legacy / received_from / received_to', async () => {
     render(<Harness />)
     await screen.findByText('JUAN DELA CRUZ')
     fireEvent.change(screen.getByLabelText('Record type'), { target: { value: 'only' } })
     await waitFor(() => expect(lastListParams(get).legacy).toBe('only'))
-    fireEvent.change(screen.getByLabelText(/confiscated from/i), { target: { value: '2024-01-01' } })
-    await waitFor(() => expect(lastListParams(get).date_from).toBe('2024-01-01'))
+    fireEvent.change(screen.getByLabelText(/received from/i), { target: { value: '2024-01-01' } })
+    await waitFor(() => expect(lastListParams(get).received_from).toBe('2024-01-01'))
     fireEvent.change(screen.getByLabelText(/^to$/i), { target: { value: '2024-01-31' } })
-    await waitFor(() => expect(lastListParams(get).date_to).toBe('2024-01-31'))
+    await waitFor(() => expect(lastListParams(get).received_to).toBe('2024-01-31'))
     // Filters narrow the list but the tab counts query keeps them too (without status)
-    expect(lastSummaryParams(get)).toEqual({ legacy: 'only', date_from: '2024-01-01', date_to: '2024-01-31' })
+    expect(lastSummaryParams(get)).toEqual({ legacy: 'only', received_from: '2024-01-01', received_to: '2024-01-31' })
   })
 
   it('warns when the date range is reversed', async () => {
@@ -180,7 +182,7 @@ describe('CustodyList — Staff', () => {
     routeGet(get, { list: listBody(ROWS), summary: () => Promise.reject(apiError(500, {})) })
     render(<Harness />)
     await screen.findByText('JUAN DELA CRUZ')
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['In Custody', 'Ready for Release', 'Released'])
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['In Custody', 'Ready for Release', 'Released', 'Reported only'])
   })
 
   it('paginates with the real count and requests the next page', async () => {
@@ -214,7 +216,7 @@ describe('CustodyList — Admin', () => {
   it('offers All Records and shows days held as information only', async () => {
     render(<Harness role="admin" />)
     await screen.findByText('JUAN DELA CRUZ')
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['In Custody7', 'Ready for Release3', 'Released2', 'All Records12'])
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['In Custody6', 'Ready for Release3', 'Released2', 'Reported only1', 'All Records12'])
     expect(screen.getByRole('columnheader', { name: /days held/i })).toBeTruthy()
     expect(screen.getByText(/does not indicate an overdue status/i)).toBeTruthy()
     expect(screen.queryByRole('tab', { name: /overdue/i })).toBeNull()

@@ -56,10 +56,10 @@ def build_status(f):
     return {
         'columns': [_col('status', 'Status', 'status'), _col('tickets', 'Tickets', 'int', 'right'),
                     _col('percent', '% of Tickets', 'percent', 'right'),
-                    _col('fines', 'Total Penalty', 'money', 'right')],
+                    _col('fines', 'Fines at issuance', 'money', 'right')],
         'summary': {'total_tickets': total, 'total_penalty': m(sum((a['fines'] for a in agg.values()), ZERO)),
                     'paid_tickets': agg['paid']['tickets'],
-                    'unpaid_tickets': agg['pending']['tickets'] + agg['processing']['tickets']},
+                    'unpaid_tickets': sum(t['status'] in UNPAID_STATUS and not t.get('declined') for t in tickets)},
         'rows': rows, 'notes': [],
     }
 
@@ -74,11 +74,12 @@ def _month_span(a, b):
 
 def build_monthly(f):
     tickets = load_tickets(f)
-    agg = defaultdict(lambda: {'tickets': 0, 'paid': 0, 'fines': ZERO})
+    agg = defaultdict(lambda: {'tickets': 0, 'paid': 0, 'declined': 0, 'fines': ZERO})
     for t in tickets:
         k = (t['date'].year, t['date'].month)
         agg[k]['tickets'] += 1
         agg[k]['paid'] += t['status'] == 'paid'
+        agg[k]['declined'] += bool(t.get('declined'))
         agg[k]['fines'] += t['penalty']
     keys = sorted(agg)
     if f.date_from and f.date_to:
@@ -87,11 +88,11 @@ def build_monthly(f):
             keys = span  # zero months are real zeros here (no tickets that month)
     rows = [{'month_key': f'{y}-{mo:02d}', 'month': f'{calendar.month_abbr[mo]} {y}',
              'total_violations': agg[(y, mo)]['tickets'], 'paid': agg[(y, mo)]['paid'],
-             'unpaid': agg[(y, mo)]['tickets'] - agg[(y, mo)]['paid'],
+             'unpaid': agg[(y, mo)]['tickets'] - agg[(y, mo)]['paid'] - agg[(y, mo)]['declined'],
              'total_fines': m(agg[(y, mo)]['fines'])} for (y, mo) in keys]
     return {
         'columns': [_col('month', 'Month'), _col('total_violations', 'Total Violations', 'int', 'right'),
-                    _col('paid', 'Paid', 'int', 'right'), _col('unpaid', 'Unpaid', 'int', 'right'),
+                    _col('paid', 'Paid', 'int', 'right'), _col('unpaid', 'Unpaid (excl. declined)', 'int', 'right'),
                     _col('total_fines', 'Total Penalty', 'money', 'right')],
         'summary': {'months': len(rows), 'total_violations': len(tickets),
                     'paid': sum(r['paid'] for r in rows), 'unpaid': sum(r['unpaid'] for r in rows),
@@ -198,7 +199,7 @@ def build_enforcer(f):
             key = ('id', next(iter(ids))) if len(ids) == 1 else ('name', t['enforcer_name'].casefold())
         a = agg.setdefault(key, {'name': None, 'name_at': None, 'fallback': '',
                                  'badge': '', 'badge_at': None,
-                                 'tickets': 0, 'paid': 0, 'fines': ZERO})
+                                 'tickets': 0, 'paid': 0, 'declined': 0, 'fines': ZERO})
         # Grouped on the stable person. Label = latest EVENT-TIME name; badge
         # = latest snapshot badge (snapshot-only, never the live account's).
         if t['enforcer_trusted'] and (a['name_at'] is None or t['_sort'] > a['name_at']):
@@ -208,12 +209,13 @@ def build_enforcer(f):
         a['fallback'] = a['fallback'] or t['enforcer_name']
         a['tickets'] += 1
         a['paid'] += t['status'] == 'paid'
+        a['declined'] += bool(t.get('declined'))
         a['fines'] += t['penalty']
     for a in agg.values():
         a['name'] = a['name'] or a['fallback'] or '—'
 
     rows = [{'enforcer': a['name'], 'badge_number': a['badge'] or None,
-             'tickets_issued': a['tickets'], 'paid': a['paid'], 'unpaid': a['tickets'] - a['paid'],
+             'tickets_issued': a['tickets'], 'paid': a['paid'], 'unpaid': a['tickets'] - a['paid'] - a['declined'],
              'total_fines_issued': m(a['fines'])}
             for a in sorted(agg.values(), key=lambda a: (-a['tickets'], a['name']))]
     notes = ['Fines shown are the value of tickets issued, not money collected.']
@@ -223,7 +225,7 @@ def build_enforcer(f):
     return {
         'columns': [_col('enforcer', 'Enforcer'), _col('badge_number', 'Badge No.'),
                     _col('tickets_issued', 'Tickets Issued', 'int', 'right'),
-                    _col('paid', 'Paid', 'int', 'right'), _col('unpaid', 'Unpaid', 'int', 'right'),
+                    _col('paid', 'Paid', 'int', 'right'), _col('unpaid', 'Unpaid (excl. declined)', 'int', 'right'),
                     _col('total_fines_issued', 'Value of Tickets Issued', 'money', 'right')],
         'summary': {'enforcers': len(rows), 'tickets_issued': sum(r['tickets_issued'] for r in rows),
                     'total_fines_issued': m(sum((a['fines'] for a in agg.values()), ZERO)),
@@ -236,7 +238,7 @@ def build_enforcer(f):
 def build_outstanding(f):
     # Unpaid tickets are never archived (only paid ones are) → active only.
     today = timezone.localdate()
-    tickets = [t for t in load_tickets(f, include_archived=False) if t['status'] in UNPAID_STATUS]
+    tickets = [t for t in load_tickets(f, include_archived=False) if t['status'] in UNPAID_STATUS and not t.get('declined')]
     tickets.sort(key=lambda t: (t['date'], t['id']))
     buckets = {k: {'label': label, 'tickets': 0, 'amount': ZERO} for k, label, _, _ in AGING_BUCKETS}
     rows = []
@@ -275,25 +277,26 @@ def build_outstanding(f):
 def _group_report(f, keyfn, label_key, label_title, first_col):
     tickets = load_tickets(f)
     counts = defaultdict(Counter)
-    agg = defaultdict(lambda: {'tickets': 0, 'paid': 0, 'fines': ZERO})
+    agg = defaultdict(lambda: {'tickets': 0, 'paid': 0, 'declined': 0, 'fines': ZERO})
     for t in tickets:
         key, display = keyfn(t)
         counts[key][display] += 1
         a = agg[key]
         a['tickets'] += 1
         a['paid'] += t['status'] == 'paid'
+        a['declined'] += bool(t.get('declined'))
         a['fines'] += t['penalty']
     names = _label_variants(counts)
     total = len(tickets)
     rows = [{label_key: UNSPECIFIED if k == '' else names[k], 'tickets': a['tickets'],
-             'percent': pct(a['tickets'], total), 'paid': a['paid'], 'unpaid': a['tickets'] - a['paid'],
+             'percent': pct(a['tickets'], total), 'paid': a['paid'], 'unpaid': a['tickets'] - a['paid'] - a['declined'],
              'total_fines': m(a['fines'])}
             for k, a in agg.items()]
     rows.sort(key=lambda r: (r[label_key] == UNSPECIFIED, -r['tickets'], r[label_key]))
     return {
         'columns': [_col(label_key, label_title), _col('tickets', 'Tickets', 'int', 'right'),
                     _col('percent', '% of Tickets', 'percent', 'right'),
-                    _col('paid', 'Paid', 'int', 'right'), _col('unpaid', 'Unpaid', 'int', 'right'),
+                    _col('paid', 'Paid', 'int', 'right'), _col('unpaid', 'Unpaid (excl. declined)', 'int', 'right'),
                     _col('total_fines', 'Total Penalty', 'money', 'right')],
         'summary': {first_col: len(rows), 'total_tickets': total,
                     'total_penalty': m(sum((a['fines'] for a in agg.values()), ZERO))},

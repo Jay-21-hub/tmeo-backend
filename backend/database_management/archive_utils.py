@@ -158,7 +158,8 @@ IN_PROGRESS_STATUSES = (Violation.Status.PENDING, Violation.Status.PROCESSING)
 def _is_in_progress(v):
     """True if this Violation's staff workflow is not yet finished, i.e.
     it must stay in the active table (PART 8/17/18)."""
-    return v.status in IN_PROGRESS_STATUSES or v.locked_by_id is not None
+    return (v.status in IN_PROGRESS_STATUSES or v.locked_by_id is not None
+            or any(d.status == 'open' or d.decision == 'declined' for d in v.disputes.all()))
 
 
 def _acknowledgment_holds():
@@ -187,8 +188,8 @@ def get_archive_preview():
     held_count = 0
     year_breakdown = {}
     candidates = []   # (id, created_at, date_issued) of records not in progress
-    for v in Violation.objects.only(
-            'date_issued', 'created_at', 'status', 'locked_by_id').iterator():
+    for v in Violation.objects.prefetch_related('disputes').only(
+            'date_issued', 'created_at', 'status', 'locked_by_id').iterator(chunk_size=500):
         year = manila_year(v.date_issued) if v.date_issued else 0
         bucket = year_breakdown.setdefault(
             year, {'settled': 0, 'unsettled': 0, 'total': 0, 'in_progress': 0,
@@ -558,7 +559,7 @@ def _run_archive_locked(user):
         'enforcer', 'assessed_by', 'assessment', 'assessment__assessed_by',
         'assessment__payment_confirmed_by'
     ).prefetch_related(
-        'items__violation_type', 'evidence'
+        'items__violation_type', 'evidence', 'disputes'
     ).order_by('id')
     # Lock only the Violation rows themselves (not the LEFT-JOINed tables).
     active_all = list(active_qs.select_for_update(of=('self',)))
@@ -681,6 +682,13 @@ def _run_archive_locked(user):
     _verify_acknowledgments(batch, documents, history)
     # Reconciliation passed — clear only the records we actually archived.
     # In-progress, already-archived and conflicting records were never touched.
+    # Only upheld cases can follow their paid ticket to archive.
+    from violations.models import ViolationDispute
+    reviewed = [v.pk for v in eligible if v.disputes.all()]
+    if reviewed:
+        for archived in ArchivedViolation.objects.filter(batch=batch, original_violation_id__in=reviewed):
+            ViolationDispute.objects.filter(violation_id=archived.original_violation_id,
+                                            decision='upheld').update(violation=None, archived_violation=archived)
     _total_deleted, per_model = Violation.objects.filter(id__in=eligible_ids).delete()
     deleted_violations = per_model.get(Violation._meta.label, 0)
     if deleted_violations != len(eligible_ids) or Violation.objects.filter(id__in=eligible_ids).exists():

@@ -31,20 +31,20 @@ describe('access and tabs', () => {
   })
 
   it('offers "All Records" to admin only and uses the real backend status values', () => {
-    expect(tabsForRole('staff').map((t) => t.key)).toEqual(['confiscated', 'ready_for_release', 'released'])
-    expect(tabsForRole('admin').map((t) => t.key)).toEqual(['confiscated', 'ready_for_release', 'released', 'all'])
+    expect(tabsForRole('staff').map((t) => t.key)).toEqual(['held', 'ready_for_release', 'released', 'reported'])
+    expect(tabsForRole('admin').map((t) => t.key)).toEqual(['held', 'ready_for_release', 'released', 'reported', 'all'])
   })
 })
 
 describe('buildListParams', () => {
   it('sends only supported params and omits empty ones', () => {
-    expect(buildListParams(DEFAULT_FILTERS, 'staff')).toEqual({ status: 'confiscated', page: 1, page_size: 10 })
+    expect(buildListParams(DEFAULT_FILTERS, 'staff')).toEqual({ status: 'held', page: 1, page_size: 10 })
   })
 
   it('maps every filter to its backend name', () => {
     const f = { ...DEFAULT_FILTERS, tab: 'released', search: '  maria ', dateFrom: '2024-01-01', dateTo: '2024-01-31', legacy: 'only', page: 3 }
     expect(buildListParams(f, 'staff')).toEqual({
-      search: 'maria', status: 'released', date_from: '2024-01-01', date_to: '2024-01-31', legacy: 'only', page: 3, page_size: 10,
+      search: 'maria', status: 'released', received_from: '2024-01-01', received_to: '2024-01-31', legacy: 'only', page: 3, page_size: 10,
     })
   })
 
@@ -265,11 +265,11 @@ describe('custodyApi — real endpoints and exact request fields', () => {
 
   it('release sends exactly the serializer fields', () => {
     custodyApi.releaseLicense('v1', meta, {
-      releasedToName: 'Juan', claimantIdType: 'passport', claimantIdLast4: '1234', authorizationReference: 'SPA-1', releaseRemarks: 'ok',
+      releasedToName: 'Juan', claimantIdType: 'passport', claimantIdLast4: '1234', authorizationReference: 'SPA-1', releaseRemarks: 'ok', physicalConfirmation: true,
     })
     expect(post).toHaveBeenCalledWith('/api/violations/confiscated-licenses/v1/release/', {
       expected_version: 3, client_request_id: 'abc', released_to_name: 'Juan', claimant_id_type: 'passport',
-      claimant_id_last4: '1234', authorization_reference: 'SPA-1', release_remarks: 'ok',
+      claimant_id_last4: '1234', authorization_reference: 'SPA-1', release_remarks: 'ok', physical_confirmation: true,
     })
   })
 

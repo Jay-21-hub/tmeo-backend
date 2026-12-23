@@ -43,8 +43,9 @@ class ActorBase(base.BaseRoleTestCase):
         self.assertEqual(res.status_code, 200, res.content)
 
     def confirm(self, v, **body):
-        return self.as_user(self.staff).post(
-            f'/api/violations/{v.id}/confirm-payment/', body, format='json')
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.as_user(self.staff).post(
+                f'/api/violations/{v.id}/confirm-payment/', body, format='json')
 
     def notifs(self, v, notif_type=None, role=None):
         qs = Notification.objects.filter(related_violation_id=str(v.id))

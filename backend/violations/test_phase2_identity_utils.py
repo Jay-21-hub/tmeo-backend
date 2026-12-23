@@ -58,8 +58,9 @@ class Phase2Base(BaseRoleTestCase):
         return v
 
     def confirm(self, v, user=None, **body):
-        res = self.as_user(user or self.staff).post(
-            f'/api/violations/{v.id}/confirm-payment/', body, format='json')
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.as_user(user or self.staff).post(
+                f'/api/violations/{v.id}/confirm-payment/', body, format='json')
         self.assertEqual(res.status_code, 200, res.content)
         return res
 

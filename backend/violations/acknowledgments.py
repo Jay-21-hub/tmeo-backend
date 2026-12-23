@@ -31,7 +31,17 @@ def authoritative_penalty(violation):
     return violation.penalty_amount or Decimal('0')
 
 
+def require_actionable(violation):
+    # Call after acquiring the ticket lock so a concurrent review is visible.
+    state = violation.disputes.first()
+    if state and state.status == 'open':
+        raise PaymentConflict('Assessment and payment are on hold during administrative review.')
+    if state and state.decision == 'declined':
+        raise PaymentConflict('This violation was declined. No payment is due.')
+
+
 def require_owner(violation, actor):
+    require_actionable(violation)
     if violation.locked_by_id and violation.locked_by_id != actor.pk:
         raise PaymentConflict('Another employee owns this assessment.')
 
@@ -101,6 +111,12 @@ def _invalidate(doc, actor, reason, request):
     doc.invalidation_reason = reason
     doc.invalidated_at = when
     _audit(doc, actor, 'ACKNOWLEDGMENT_INVALIDATED', when, request)
+
+
+def invalidate_for_dispute(v, actor, request):
+    doc = _current(v)
+    if doc:
+        _invalidate(doc, actor, 'dispute_opened', request)
 
 
 def invalidate_if_changed(v, actor, request=None):

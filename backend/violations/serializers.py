@@ -80,6 +80,23 @@ def _check_types_match_vehicle(types, vehicle_type):
 class ViolationTypeSerializer(serializers.ModelSerializer):
     vehicle_category_label = serializers.CharField(source='get_vehicle_category_display', read_only=True)
 
+    def validate_legal_source_url(self, value):
+        if value and not value.lower().startswith(('http://', 'https://')):
+            raise serializers.ValidationError('Enter an official source URL beginning with http:// or https://.')
+        return value
+
+    def validate(self, attrs):
+        legal_fields = {'legal_reference', 'legal_section', 'legal_source_url'}
+        request = self.context.get('request')
+        changed_legal_fields = [
+            field for field in legal_fields.intersection(attrs)
+            if attrs[field] != (getattr(self.instance, field, '') if self.instance else '')
+        ]
+        if changed_legal_fields and getattr(getattr(request, 'user', None), 'role', None) != 'admin':
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('Only an Administrator can edit a violation type legal basis.')
+        return attrs
+
     def validate_penalty_amount(self, value):
         if value is None or value < 0:
             raise serializers.ValidationError('Penalty amount cannot be negative.')
@@ -90,6 +107,7 @@ class ViolationTypeSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'code', 'name', 'category', 'penalty_amount', 'description',
             'is_active', 'vehicle_category', 'vehicle_category_label',
+            'legal_reference', 'legal_section', 'legal_source_url',
         ]
 
 
@@ -118,10 +136,13 @@ class ViolationItemListSerializer(serializers.ModelSerializer):
     id   = serializers.IntegerField(source='violation_type.id',   read_only=True)
     name = serializers.CharField(  source='violation_type.name',  read_only=True)
     code = serializers.CharField(  source='violation_type.code',  read_only=True)
+    legal_reference = serializers.CharField(source='violation_type.legal_reference', read_only=True)
+    legal_section = serializers.CharField(source='violation_type.legal_section', read_only=True)
+    legal_source_url = serializers.CharField(source='violation_type.legal_source_url', read_only=True)
 
     class Meta:
         model = ViolationItem
-        fields = ['id', 'name', 'code']
+        fields = ['id', 'name', 'code', 'legal_reference', 'legal_section', 'legal_source_url']
 
 
 class AssessmentRecordSerializer(serializers.ModelSerializer):
@@ -249,6 +270,12 @@ def _items_with_types(obj):
 
 class ViolationListSerializer(serializers.ModelSerializer):
     """Lightweight serializer for list views."""
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if hasattr(instance, 'dispute_status'):
+            data['dispute_status'] = instance.dispute_status
+        return data
+
     # Phase 3: event-time snapshot first (see accounts.identity). Keys are the
     # same as before; *_historical says whether the value is a stored snapshot.
     enforcer_name    = serializers.SerializerMethodField()
@@ -373,6 +400,18 @@ OVR_MAX_BACKDATE = timedelta(days=7)
 
 class ViolationDetailSerializer(GpsCoordinateValidationMixin, serializers.ModelSerializer):
     """Full serializer for create / retrieve / update."""
+    custody_info = serializers.SerializerMethodField()
+
+    def get_custody_info(self, obj):
+        user = getattr(self.context.get('request'), 'user', None)
+        if getattr(user, 'role', None) not in ('admin', 'staff'):
+            return None
+        c = getattr(obj, 'custody', None)
+        if c:
+            return {'status': c.status, 'received_at': c.received_at,
+                    'license_number': c.corrected_license_number or c.received_license_number or obj.license_number}
+        return None
+
     enforcer    = UserSerializer(read_only=True)
     assessed_by = UserSerializer(read_only=True)
     items       = ViolationItemSerializer(many=True, read_only=True)
@@ -419,7 +458,7 @@ class ViolationDetailSerializer(GpsCoordinateValidationMixin, serializers.ModelS
         model = Violation
         fields = [
             'id', 'source',
-            'violator_name', 'license_number', 'license_status',
+            'violator_name', 'license_number', 'license_status', 'custody_info',
             'confiscated_document_type', 'confiscated_document_name',
             'confiscated_document_number',
             'plate_number', 'registration_number',

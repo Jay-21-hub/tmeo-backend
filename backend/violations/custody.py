@@ -89,20 +89,31 @@ def _not_found():
     return CustodyError('not_found', 'Confiscated license record not found.', status=404)
 
 
-def resolve_target(key):
+def resolve_target(key, *, receiving=False):
     """Lock order: Violation -> ArchivedViolation -> LicenseCustody."""
-    m = re.fullmatch(r'([va])(\d+)', key or '')
+    m = re.fullmatch(r'([va])([0-9]{1,19})', key or '')
     if not m:
         raise _not_found()
     prefix, num = m.group(1), int(m.group(2))
+    if num > 2**63 - 1:
+        raise _not_found()
     if prefix == 'v':
         v = Violation.objects.select_for_update().filter(pk=num).first()
         if v is not None:
             custody = LicenseCustody.objects.select_for_update().filter(violation=v).first()
-            if custody is None and not violation_qualifies(v):
+            if not receiving and custody is None and not violation_qualifies(v):
                 raise _not_found()
             return Target('active', v, None, custody)
         # The active row was archived: an old v<id> key keeps resolving.
+        if receiving:
+            # A previously committed receive can still replay after archive.
+            # Never pick an arbitrary snapshot for a new transaction.
+            archived_ids = LicenseCustody.objects.filter(
+                original_violation_id=num, archived_violation__isnull=False, received_at__isnull=False,
+            ).values_list('archived_violation_id', flat=True)
+            if len(archived_ids) != 1:
+                raise _not_found()
+            return resolve_target(f'a{archived_ids[0]}')
         custody = (LicenseCustody.objects.select_for_update()
                    .filter(original_violation_id=num, archived_violation__isnull=False)
                    .order_by('-pk').first())
@@ -198,6 +209,8 @@ def _op_mark_ready(actor, target, custody, f):
 
 
 def _op_release(actor, target, custody, f):
+    if f.get('physical_confirmation') is not True:
+        raise CustodyError('handover_required', 'Confirm physical handover of the license.', status=400)
     if custody.status == LicenseCustody.Status.RELEASED:
         raise CustodyError('already_released', 'This license was already released.')
     if custody.status != LicenseCustody.Status.READY:
@@ -218,6 +231,8 @@ def _op_release(actor, target, custody, f):
         'claimant_id_last4': f['claimant_id_last4'],
         'authorization_reference': f['authorization_reference'],
     }
+    details['physical_confirmation'] = True
+    details['release_remarks'] = custody.release_remarks
     return 'released', before, custody.status, details
 
 
@@ -227,6 +242,8 @@ def _op_verify(actor, target, custody, f):
         raise CustodyError('verification_not_pending',
                            'This record does not need (or has already had) document-type verification.')
     decision = f['decision']
+    if custody.received_at and decision == 'not_drivers_license':
+        raise CustodyError('receipt_locked', 'A physically received license cannot be excluded.')
     if decision == 'not_drivers_license' and actor.role != 'admin':
         raise CustodyError('admin_required',
                            'Only an Administrator may exclude a record as not a driver\'s license.', status=403)
@@ -240,17 +257,73 @@ def _op_verify(actor, target, custody, f):
     }
 
 
+def license_key(number):
+    # Match 0042's C-collation expression even for Unicode case expansions.
+    key = re.sub(r'[^A-Za-z0-9]', '', number).upper()
+    if not key:
+        raise CustodyError('invalid_number', 'Verify the license number before receiving.', status=400)
+    return key
+
+
+def review_record(target):
+    v, c = target.violation, target.custody
+    number = (c.corrected_license_number or c.received_license_number) if c else ''
+    record = {
+        'key': target.key, 'version': c.version if c else 0,
+        'owner_name': v.violator_name, 'ticket_number': v.ovr_number,
+        'license_number': number or v.license_number.strip(),
+        'plate_number': v.plate_number, 'date_issued': v.date_issued.isoformat(),
+        'enforcer': v.enforcer_name_snapshot or (v.enforcer.full_name if v.enforcer_id else ''),
+        'violations': [i.violation_type.name for i in v.items.select_related('violation_type').order_by('pk')],
+        'payment_status': v.get_status_display(),
+        'status': c.status if c else None, 'reported': violation_qualifies(v),
+        'received_at': c.received_at.isoformat() if c and c.received_at else None,
+        'excluded': bool(c and c.doc_type_status == LicenseCustody.DocTypeStatus.EXCLUDED),
+    }
+    record['review_token'] = fingerprint('review', target.canonical, record['version'], record)
+    return record
+
+
+def _op_receive(actor, target, custody, f):
+    if f.get('physical_confirmation') is not True:
+        raise CustodyError('confirmation_required', 'Confirm physical receipt.', status=400)
+    if not target.violation or custody.status != LicenseCustody.Status.CONFISCATED or custody.received_at:
+        raise CustodyError('receipt_locked', 'Only open, unreceived licenses can be received.')
+    if custody.doc_type_status == LicenseCustody.DocTypeStatus.EXCLUDED:
+        raise CustodyError('record_excluded', 'This document was excluded.')
+    number = custody.corrected_license_number or target.violation.license_number.strip()
+    supplied = f['missing_license_number']
+    if bool(number) == bool(supplied):
+        raise CustodyError('license_mismatch', 'Enter a license number only when missing.', status=400)
+    custody.received_license_number = number or supplied
+    custody.license_key = license_key(custody.received_license_number)
+    custody.received_by = actor
+    custody.received_at = timezone.now()
+    custody.storage_reference = f['storage_reference']
+    custody.receiving_remarks = f['receiving_remarks']
+    # Keep the verification gate for ambiguous historical reports only.
+    if not violation_qualifies(target.violation):
+        custody.doc_type_status = LicenseCustody.DocTypeStatus.NOT_REQUIRED
+    return 'license_received', custody.status, custody.status, {
+        'number_from_physical_license': bool(supplied),
+        'storage_reference': custody.storage_reference,
+        'received_at': custody.received_at.isoformat(),
+    }
+
+
 def _op_correct(actor, target, custody, f):
     if actor.role != 'admin':      # defence in depth; the view already restricts to Admin
         raise CustodyError('admin_required', 'Only an Administrator may correct a license number.', status=403)
     if target.kind == 'archived':
         raise CustodyError('archived_locked',
                            'The license number of an archived record cannot be corrected.')
-    before = custody.corrected_license_number or target.violation.license_number
+    before = custody.corrected_license_number or custody.received_license_number or target.violation.license_number
     if f['license_number'] == before:
         # A no-op would bump the version and write a meaningless audit event.
         raise CustodyError('no_change', 'The license number is already recorded as entered.')
     custody.corrected_license_number = f['license_number']
+    if custody.received_at:
+        custody.license_key = license_key(f['license_number'])
     return 'license_number_corrected', custody.status, custody.status, {
         'reason': f['reason'], 'before': {'license_number': before},
         'after': {'license_number': f['license_number']},
@@ -258,10 +331,12 @@ def _op_correct(actor, target, custody, f):
 
 
 OPERATIONS = {
+    'receive': _op_receive,
     'mark_ready': _op_mark_ready, 'release': _op_release,
     'verify_document_type': _op_verify, 'correct': _op_correct,
 }
 _AUDIT_TEXT = {
+    'license_received': 'received a physical driver’s license',
     'marked_ready': 'marked a confiscated license ready for release',
     'released': 'released a confiscated license',
     'document_type_confirmed': 'confirmed a legacy record as a driver\'s license',
@@ -279,17 +354,31 @@ class Result:
 
 def _run(actor, operation, key, expected_version, client_request_id, fields, request):
     with transaction.atomic():
-        target = resolve_target(key)
+        receiving = operation == 'receive'
+        if receiving and (not actor.is_authenticated or actor.role not in ('admin', 'staff')):
+            raise CustodyError('forbidden', 'Staff or Administrator required.', status=403)
+        target = resolve_target(key, receiving=receiving)
         fp = fingerprint(operation, target.canonical, expected_version, fields)
         prior = LicenseCustodyEvent.objects.filter(
             actor=actor, client_request_id=client_request_id).select_related('custody').first()
         if prior is not None:
-            if prior.request_fingerprint != fp:
+            # LIC-04 adds mandatory handover confirmation. A request already committed
+            # under the older contract may replay without creating a new attestation.
+            compatible_release = (operation == 'release' and fields.get('physical_confirmation') is True
+                and prior.operation == 'release' and prior.request_fingerprint == fingerprint(
+                    operation, target.canonical, expected_version,
+                    {k: v for k, v in fields.items() if k != 'physical_confirmation'}))
+            if prior.request_fingerprint != fp and not compatible_release:
                 raise CustodyError('idempotency_conflict',
                                    'This client_request_id was already used for a different request.')
             custody = prior.custody
             return Result(custody, _target_for_custody(custody), replayed=True)
 
+        if receiving:
+            if not target.violation or review_record(target)['review_token'] != fields['review_token']:
+                raise CustodyError('version_conflict', 'Search again and verify the current record.')
+            if target.violation.disputes.filter(decision='declined').exists():
+                raise CustodyError('declined', 'A declined violation cannot receive a physical license.')
         custody = _ensure_custody(target)
         if custody.version != expected_version:
             raise CustodyError('version_conflict',
@@ -332,4 +421,8 @@ def execute(actor, operation, key, expected_version, client_request_id, fields, 
             return _run(actor, operation, key, expected_version, client_request_id, fields, request)
         except _IdempotencyRace:
             continue          # the winner committed; the retry replays or conflicts
+        except IntegrityError as exc:
+            if getattr(getattr(exc.__cause__, 'diag', None), 'constraint_name', '') == 'custody_active_license_unique':
+                raise CustodyError('duplicate_license', 'This license is already in physical custody.') from exc
+            raise
     raise CustodyError('idempotency_conflict', 'Concurrent duplicate request.')

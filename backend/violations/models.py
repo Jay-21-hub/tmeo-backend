@@ -25,6 +25,9 @@ class ViolationType(models.Model):
     category = models.CharField(max_length=20, choices=Category.choices, default=Category.TRAFFIC)
     penalty_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     description = models.TextField(blank=True)
+    legal_reference = models.CharField(max_length=250, blank=True, default='')
+    legal_section = models.CharField(max_length=250, blank=True, default='')
+    legal_source_url = models.URLField(max_length=500, blank=True, default='')
     is_active = models.BooleanField(default=True)
     # Blank means this violation is not tied to one vehicle type yet and is offered for every type.
     vehicle_category = models.CharField(
@@ -187,6 +190,49 @@ class Violation(models.Model):
         self.penalty_amount = total
         self.save(update_fields=['penalty_amount'])
         return self.penalty_amount
+
+
+class ViolationDispute(models.Model):
+    """A separate review history. Only upheld cases may follow a paid ticket to archive."""
+    violation = models.ForeignKey(Violation, related_name='disputes', null=True, on_delete=models.PROTECT)
+    archived_violation = models.ForeignKey('database_management.ArchivedViolation',
+                                          related_name='disputes', null=True, on_delete=models.PROTECT)
+    complaint_reason = models.CharField(max_length=2000)
+    remarks = models.CharField(max_length=2000, blank=True)
+    submitted_by = models.ForeignKey(CustomUser, on_delete=models.PROTECT, related_name='submitted_disputes')
+    submitted_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=10, choices=[('open', 'Open'), ('resolved', 'Resolved')], default='open')
+    reviewed_by = models.ForeignKey(CustomUser, null=True, on_delete=models.PROTECT, related_name='reviewed_disputes')
+    decision = models.CharField(max_length=10, blank=True, choices=[('upheld', 'Upheld'), ('declined', 'Declined')])
+    resolution_reason = models.CharField(max_length=2000, blank=True)
+    resolved_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ['-id']
+        constraints = [
+            models.UniqueConstraint(fields=['violation'], condition=models.Q(status='open'),
+                                    name='one_open_violation_dispute'),
+            models.CheckConstraint(name='dispute_ticket_link', condition=(
+                models.Q(violation__isnull=False, archived_violation__isnull=True)
+                | models.Q(violation__isnull=True, archived_violation__isnull=False, decision='upheld')
+            )),
+            models.CheckConstraint(name='dispute_review_complete', condition=(
+                models.Q(complaint_reason__gt='') & (
+                    models.Q(status='open', decision='', reviewed_by__isnull=True,
+                             resolution_reason='', resolved_at__isnull=True)
+                    | models.Q(status='resolved', decision__in=['upheld', 'declined'],
+                               reviewed_by__isnull=False, resolution_reason__gt='',
+                               resolved_at__isnull=False, resolved_at__gte=models.F('submitted_at'))
+                )
+            )),
+        ]
+
+    @classmethod
+    def with_state(cls, tickets):
+        latest = cls.objects.filter(violation_id=models.OuterRef('pk')).annotate(
+            state=models.Case(models.When(status='open', then=models.Value('open')),
+                              default=models.F('decision'), output_field=models.CharField()))
+        return tickets.annotate(dispute_status=models.Subquery(latest.values('state')[:1]))
 
 
 class ViolationItem(models.Model):

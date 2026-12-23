@@ -1,13 +1,13 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CheckCircle2, Send, ShieldCheck, Pencil } from 'lucide-react'
 import Modal from '../../../../components/ui/Modal'
 import Button from '../../../../components/ui/Button'
 import Alert from '../../../../components/ui/Alert'
 import { Field, TextInput, Select, Textarea } from '../../../../components/ui/Field'
-import { formatDateTime } from '../../../../utils/helpers'
+import { manilaTime as formatDateTime } from '../utils/manilaTime'
 import useCustodyAction from '../hooks/useCustodyAction'
 import { markReady, releaseLicense, verifyDocumentType, correctLicenseNumber } from '../services/custodyApi'
-import { CLAIMANT_ID_TYPES, LIMITS, statusLabel } from '../utils/custodyConfig'
+import { CLAIMANT_ID_TYPES, LIMITS, statusLabel, paymentLabel, claimantIdTypeLabel } from '../utils/custodyConfig'
 import { CustodyStatusBadge } from './CustodyBadges'
 import '../ConfiscatedLicenses.css'
 
@@ -24,7 +24,7 @@ import '../ConfiscatedLicenses.css'
  */
 
 const READY_FIELDS = []
-const RELEASE_FIELDS = ['released_to_name', 'claimant_id_type', 'claimant_id_last4', 'authorization_reference', 'release_remarks']
+const RELEASE_FIELDS = ['released_to_name', 'claimant_id_type', 'claimant_id_last4', 'authorization_reference', 'release_remarks', 'physical_confirmation']
 const VERIFY_FIELDS = ['decision', 'reason']
 const CORRECT_FIELDS = ['license_number', 'reason']
 
@@ -87,11 +87,13 @@ export function MarkReadyModal({ record, onClose, onSuccess, onStale }) {
 
 /* ───────────────────────────── Release ───────────────────────────── */
 
-export function ReleaseModal({ record, onClose, onSuccess, onStale }) {
+export function ReleaseModal({ record, onClose, onSuccess, onStale, guard }) {
+  const [review, setReview] = useState(false)
+  const [physicalConfirmation, setPhysicalConfirmation] = useState(false)
   const [form, setForm] = useState({
     releasedToName: '', claimantIdType: '', claimantIdLast4: '', authorizationReference: '', releaseRemarks: '',
   })
-  const { submit, submitting, error } = useCustodyAction({ record, call: releaseLicense, fields: RELEASE_FIELDS, onSuccess, onStale })
+  const { submit, submitting, error, clearError } = useCustodyAction({ record, call: releaseLicense, fields: RELEASE_FIELDS, onSuccess, onStale })
 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
   // The backend accepts at most the last 4 letters/digits of the claimant's ID, never the full number.
@@ -103,19 +105,48 @@ export function ReleaseModal({ record, onClose, onSuccess, onStale }) {
     claimantIdLast4: form.claimantIdLast4.trim(),
     authorizationReference: form.authorizationReference.trim(),
     releaseRemarks: form.releaseRemarks.trim(),
+    physicalConfirmation,
   }
   const valid = !!(values.releasedToName && values.claimantIdType && values.authorizationReference)
   const fe = error?.fieldErrors || {}
+  const dirty = Object.values(form).some(Boolean) || review
+  useEffect(() => {
+    if (!dirty && !submitting) return
+    const leave = () => !submitting && window.confirm('Discard this unfinished release? Check the record first if a submission may have succeeded.')
+    if (guard) guard.current = leave
+    const warn = event => { event.preventDefault(); event.returnValue = true }
+    window.addEventListener('beforeunload', warn)
+    return () => {
+      window.removeEventListener('beforeunload', warn)
+      if (guard) guard.current = null
+    }
+  }, [dirty, submitting, guard])
+  const cancel = () => {
+    if (submitting || (dirty && !window.confirm('Discard this unfinished release? Check the record first if a submission may have succeeded.'))) return
+    if (error?.unknownOutcome) onStale({ code: 'unknown_outcome', message: 'Release may already be recorded. Reloading the current record.' })
+    else onClose()
+  }
+  const showForm = !review || error?.code === 'validation_error'
 
   return (
     <Modal
-      open onClose={onClose} width={560} mobileFullScreen={false} dismissible={!submitting}
+      open onClose={cancel} width={620} mobileFullScreen dismissible={!submitting}
       title="Release License" titleId="cl-release-title" initialFocus="[data-autofocus]"
-      footer={<Footer onClose={onClose} submitting={submitting} submitLabel="Release License" icon={Send} disabled={!valid} onSubmit={() => valid && submit(values)} />}
+      footer={<>
+        <Button variant="secondary" onClick={cancel} disabled={submitting}>Cancel</Button>
+        {!showForm && <Button variant="secondary" disabled={submitting || error?.unknownOutcome} onClick={() => { setReview(false); setPhysicalConfirmation(false) }}>Back</Button>}
+        {showForm ? <Button disabled={!valid || submitting} onClick={() => { setReview(true); setPhysicalConfirmation(false); clearError() }}>Review and Confirm</Button>
+          : <Button icon={Send} loading={submitting} disabled={!physicalConfirmation || submitting} onClick={() => physicalConfirmation && submit(values)}>Release License</Button>}
+      </>}
     >
+      <p className="cl-muted">Step {showForm ? '3 of 4 · Release details' : '4 of 4 · Review and confirm'}</p>
       <Summary rows={[
         ['License number', <span className="mono" key="l">{record.license_number}</span>],
         ['Driver name', record.owner_name],
+        ['OVR / ticket no.', record.ticket_number],
+        ['Payment status', paymentLabel(record.payment_status)],
+        ['Physical receipt', record.receipt?.received_at || record.received_at ? formatDateTime(record.receipt?.received_at || record.received_at) : 'Not recorded'],
+        ['Storage reference', record.receipt?.storage_reference || record.storage_reference || 'Not recorded'],
         ['Current status', <CustodyStatusBadge key="s" status={record.status} />],
         record.ready_marked_at && ['Ready since', formatDateTime(record.ready_marked_at)],
       ]} />
@@ -123,6 +154,8 @@ export function ReleaseModal({ record, onClose, onSuccess, onStale }) {
         Confirming records the actual release. The release date and time are set by the system and cannot be changed afterwards.
       </p>
 
+      {!record.receipt && !record.received_at && <Alert tone="warning">No confirmed receiving timestamp is recorded. Existing legacy eligibility rules apply; verify the physical license before handing it over.</Alert>}
+      {showForm ? <>
       <div className="cl-form-grid">
         <Field label="Released to" required error={fe.released_to_name}>
           {(id) => <TextInput id={id} data-autofocus value={form.releasedToName} onChange={set('releasedToName')} maxLength={LIMITS.releasedToName} autoComplete="off" error={!!fe.released_to_name} />}
@@ -145,6 +178,20 @@ export function ReleaseModal({ record, onClose, onSuccess, onStale }) {
       <Field label="Remarks (optional)" error={fe.release_remarks}>
         {(id) => <Textarea id={id} rows={3} value={form.releaseRemarks} onChange={set('releaseRemarks')} maxLength={LIMITS.releaseRemarks} placeholder="e.g., License returned to owner." error={!!fe.release_remarks} />}
       </Field>
+      </> : <>
+        <Summary rows={[
+          ['Released to', values.releasedToName],
+          ['Claimant ID type', claimantIdTypeLabel(values.claimantIdType)],
+          ['Last 4 characters', values.claimantIdLast4 ? `••••${values.claimantIdLast4}` : 'Not supplied'],
+          ['Authorization reference', values.authorizationReference],
+          ['Remarks', values.releaseRemarks],
+          ['Release time and personnel', 'Recorded by the server on confirmation'],
+        ]} />
+        <label className="cl-modal-note"><input type="checkbox" checked={physicalConfirmation}
+          disabled={submitting || error?.unknownOutcome} onChange={e => setPhysicalConfirmation(e.target.checked)} />{' '}
+          I confirm that the physical driver's license has been handed over to the verified recipient.</label>
+        {fe.physical_confirmation && <Alert tone="danger">{fe.physical_confirmation}</Alert>}
+      </>}
       <ActionError error={error} />
     </Modal>
   )

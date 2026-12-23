@@ -40,8 +40,10 @@ api.interceptors.response.use(
 
       // No refresh token — logout immediately
       if (!refreshToken) {
-        clearAuthSession()
-        window.location.href = '/login'
+        if (!original.preserveFormOnAuthFailure) {
+          clearAuthSession()
+          window.location.href = '/login'
+        }
         return Promise.reject(error)
       }
 
@@ -80,7 +82,7 @@ api.interceptors.response.use(
         // no .response — that's connectivity, not an invalid session, so
         // keep the stored tokens/user and let the caller (offline queue,
         // useAuth, etc.) treat this as a failed request and retry later.
-        if (refreshError.response) {
+        if (refreshError.response && !original.preserveFormOnAuthFailure) {
           clearAuthSession()
           window.location.href = '/login'
         }

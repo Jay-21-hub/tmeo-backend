@@ -33,6 +33,7 @@ export default function Reports() {
   const [page, setPage] = useState(1)
   const [rowsPerPage, setRowsPerPage] = useState(10)
   const [showImport, setShowImport] = useState(false)
+  const [exporting, setExporting] = useState('')
   const requestSeq = useRef(0)
   const resultsRef = useRef(null)
 
@@ -121,6 +122,32 @@ export default function Reports() {
     }
   }
 
+  const exportSpreadsheet = async (format) => {
+    if (!payload || stale || exporting) return
+    setExporting(format)
+    try {
+      const params = { type: payload.meta.report, ...payload.meta.filters_applied }
+      const res = await api.get(`/api/reports/generate/export/${format}/`, { params, responseType: 'blob' })
+      const url = URL.createObjectURL(res.data)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${payload.meta.report}-report.${format}`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      toast.success(`${format.toUpperCase()} exported.`)
+    } catch (err) {
+      let message = err?.response?.data?.error
+      if (err?.response?.data instanceof Blob) {
+        try { message = JSON.parse(await err.response.data.text()).error } catch { /* use fallback */ }
+      }
+      toast.danger(message || `Could not export ${format.toUpperCase()}. Please try again.`)
+    } finally {
+      setExporting('')
+    }
+  }
+
   return (
     <div>
       <PageHeader
@@ -153,6 +180,7 @@ export default function Reports() {
           page={page} rowsPerPage={rowsPerPage} onSetPage={setPage}
           onSetRowsPerPage={(n) => { setRowsPerPage(n); setPage(1) }}
           onRetry={generate} onExportPdf={exportPdf}
+          onExportSpreadsheet={exportSpreadsheet} exporting={exporting}
         />
       </div>
 

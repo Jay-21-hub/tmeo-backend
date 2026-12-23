@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from .models import (
     Violation, ViolationType, ViolationItem, VehicleBrandModel,
-    Assessment, ViolationEvidence, TreasuryPersonnel,
+    Assessment, ViolationDispute, ViolationEvidence, TreasuryPersonnel,
 )
 from .serializers import (
     ViolationListSerializer,
@@ -41,7 +41,7 @@ from .views_sse import broadcast_lock_event
 from .fine_history import record_fine_change, record_initial_fine
 from .attribution import record_payment_confirmer
 from .acknowledgments import (
-    PaymentConflict, authoritative_penalty, invalidate_if_changed, locked_for_edit, require_owner,
+    PaymentConflict, authoritative_penalty, invalidate_if_changed, locked_for_edit, require_owner, require_actionable,
 )
 # REQUIREMENT #8 (Analytics Year Comparison): a settled violation is moved
 # out of this app's own Violation table once archived (REQUIREMENT #2) and
@@ -168,7 +168,8 @@ class ViolationTypeDetailView(generics.RetrieveUpdateDestroyAPIView):
             raise PermissionDenied('Only an Administrator can change a violation fine.')
         # penalty_amount is audited so the Audit Log shows who changed the fine
         # and what it was before. Existing violations keep their own snapshot.
-        audited = ('name', 'code', 'category', 'is_active', 'penalty_amount')
+        legal_fields = ('legal_reference', 'legal_section', 'legal_source_url')
+        audited = ('name', 'code', 'category', 'is_active', 'penalty_amount', *legal_fields)
         before = snapshot(serializer.instance, audited)
         old_fine = serializer.instance.penalty_amount
         with transaction.atomic():
@@ -976,6 +977,12 @@ class ViolationListView(generics.ListAPIView):
             'enforcer', 'assessed_by', 'assessment'
         ).prefetch_related('items__violation_type', 'evidence').order_by('-created_at')
 
+        if self.request.user.role in ('staff', 'admin'):
+            qs = ViolationDispute.with_state(qs)
+            review = self.request.query_params.get('dispute_status')
+            if review in ('open', 'declined', 'upheld'):
+                qs = qs.filter(dispute_status=review)
+
         status_filter = self.request.query_params.get('status')
         search = self.request.query_params.get('search')
         violation_type = self.request.query_params.get('violation_type')
@@ -1332,6 +1339,8 @@ class ViolationDetailView(generics.RetrieveUpdateDestroyAPIView):
     @transaction.atomic
     def perform_destroy(self, instance):
         instance = locked_for_edit(instance, self.request.user)
+        if instance.disputes.exists():
+            raise PaymentConflict('This violation has a protected complaint history.')
         if instance.payment_acknowledgments.exists():
             raise PaymentConflict('This violation has protected acknowledgment history.')
         if instance.status == 'paid':
@@ -1460,6 +1469,8 @@ class GenerateTicketView(APIView):
         except Violation.DoesNotExist:
             return Response({'error': 'Violation not found.'}, status=404)
 
+        if violation.status != 'paid':
+            require_actionable(violation)
         if violation.status not in ('processing', 'paid'):
             return Response(
                 {'error': 'Only processing or paid violations can generate a ticket.'},
@@ -1535,6 +1546,7 @@ class ConfirmPaymentView(APIView):
                     {'error': 'This violation is already paid. Payment was not processed again.'},
                     status=409,
                 )
+            require_actionable(violation)
             if violation.status != Violation.Status.PROCESSING:
                 return Response(
                     {'error': f'Payment can only be confirmed while the violation is being processed. Current status: {violation.status}.'},
@@ -1905,6 +1917,14 @@ class EvidenceAssociateView(generics.UpdateAPIView):
             # Savepoint: if the ticket was archived between the check above and
             # this save, evidence_active_xor_archived_link refuses the write.
             with transaction.atomic():
+                source_id = serializer.instance.violation_id
+                if source_id:
+                    source = Violation.objects.select_for_update().filter(pk=source_id).first()
+                    if source and source.disputes.exists():
+                        raise PaymentConflict('Evidence attached to a reviewed ticket is protected.')
+                photo = ViolationEvidence.objects.select_for_update().get(pk=serializer.instance.pk)
+                if photo.violation_id != source_id or photo.archived_violation_id:
+                    raise EvidenceArchivedConflict()
                 evidence = serializer.save()
         except IntegrityError:
             raise EvidenceArchivedConflict()
@@ -2115,7 +2135,7 @@ def _window_figures(start, end):
     a = active.aggregate(
         total=Count('id'),
         paid=Count('id', filter=Q(status='paid')),
-        pen=models.Sum('penalty_amount'),
+        pen=models.Sum('penalty_amount', filter=~Q(pk__in=ViolationDispute.objects.filter(decision='declined').values('violation_id'))),
         col=models.Sum('penalty_amount', filter=Q(status='paid')),
     )
     h = archived.aggregate(
@@ -2174,7 +2194,7 @@ def historical_kpis():
         pending=Count('id', filter=Q(status='pending')),
         processing=Count('id', filter=Q(status='processing')),
         paid=Count('id', filter=Q(status='paid')),
-        pen=models.Sum('penalty_amount'),
+        pen=models.Sum('penalty_amount', filter=~Q(pk__in=ViolationDispute.objects.filter(decision='declined').values('violation_id'))),
         col=models.Sum('penalty_amount', filter=Q(status='paid')),
     )
     h = (deduped_archived()
@@ -2229,7 +2249,7 @@ class ViolationStatsView(APIView):
             'processing':    qs.filter(status='processing').count(),
             'paid':          qs.filter(status='paid').count(),
             'today':         qs.filter(date_issued__date=today).count(),
-            'total_penalty':   float(qs.aggregate(t=Sum('penalty_amount'))['t'] or 0),
+            'total_penalty':   float(qs.exclude(disputes__decision='declined').aggregate(t=Sum('penalty_amount'))['t'] or 0),
             'total_collected': float(qs.filter(status='paid').aggregate(t=Sum('penalty_amount'))['t'] or 0),
             'total_violations': qs.count(),
             # Requirement: Offline Issuances KPI. client_offline_id is set
@@ -2696,9 +2716,9 @@ class StaffDashboardView(APIView):
         # settings.TIME_ZONE is Asia/Manila, so this keeps "today" correct
         # for the first 8 hours of every Philippine day.
         today = timezone.localdate()
-        qs = Violation.objects.all()
-
-        pending_queue = qs.filter(status__in=['pending', 'processing']).order_by('-created_at')[:10]
+        qs = Violation.objects.exclude(disputes__decision='declined')
+        pending_queue = qs.filter(status__in=['pending', 'processing']).exclude(
+            disputes__status='open').order_by('-created_at')[:10]
 
         # "Today's Summary" is per-request-user ("Your assessment activity"),
         # not an all-staff/all-time figure, so it is scoped to Assessment
@@ -2787,6 +2807,9 @@ class StaffDashboardView(APIView):
                                 'name':           i.violation_type.name,
                                 'code':           i.violation_type.code,
                                 'penalty_amount': str(i.violation_type.penalty_amount),
+                                'legal_reference': i.violation_type.legal_reference,
+                                'legal_section': i.violation_type.legal_section,
+                                'legal_source_url': i.violation_type.legal_source_url,
                             },
                             'penalty_amount_snapshot': str(i.penalty_amount_snapshot),
                         }
@@ -2816,7 +2839,8 @@ class PendingViolationListView(APIView):
         from django.utils import timezone
 
         today = timezone.localdate()
-        qs = Violation.objects.filter(status__in=['pending', 'processing']).order_by('-created_at')
+        qs = ViolationDispute.with_state(Violation.objects.filter(
+            status__in=['pending', 'processing']).exclude(disputes__decision='declined')).order_by('-created_at')
 
         search = request.query_params.get('search', '')
         if search:
@@ -2850,6 +2874,7 @@ class PendingViolationListView(APIView):
             'violations_today': Violation.objects.filter(date_issued__date=today).count(),
             'results': [
                 {
+                    'dispute_status': v.dispute_status,
                     'id':                     v.id,
                     'violator_name':          v.violator_name,
                     'license_number':         v.license_number,
@@ -2879,6 +2904,9 @@ class PendingViolationListView(APIView):
                                 'name':           i.violation_type.name,
                                 'code':           i.violation_type.code,
                                 'penalty_amount': str(i.violation_type.penalty_amount),
+                                'legal_reference': i.violation_type.legal_reference,
+                                'legal_section': i.violation_type.legal_section,
+                                'legal_source_url': i.violation_type.legal_source_url,
                             },
                             'penalty_amount_snapshot': str(i.penalty_amount_snapshot),
                         }

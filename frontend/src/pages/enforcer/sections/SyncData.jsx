@@ -284,6 +284,7 @@ function OfflineCard({ r, onRetry }) {
 
       {r.syncStatus === 'failed' ? (
         <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
+          <span className="text-caption">{r.syncError === 'rejected' ? 'Server rejected this report. Review it before retrying.' : r.syncError === 'session' ? 'Sign in again, then retry.' : r.syncError === 'permission' ? 'This account cannot sync the report.' : 'Connection or server issue. The report is still saved on this device.'}</span>
           <Button variant="secondary" size="sm" icon={RotateCw} onClick={() => onRetry(r.id)}>Retry</Button>
         </div>
       ) : r.syncStatus === 'synced' ? (
@@ -432,7 +433,11 @@ export default function SyncData() {
       syncStatus:          'queued',
       status:              'pending',
     }
-    add(newReport)
+    const saved = add(newReport)
+    if (!saved?.saved) {
+      setFormError('Could not save this report on the device. Your entries are still in this form. Free some device storage or try again.')
+      return
+    }
     closeForm()
     if (isOnline) setTimeout(handleSync, 400)
   }

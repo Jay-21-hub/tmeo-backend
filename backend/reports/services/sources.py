@@ -19,7 +19,7 @@ from django.utils import timezone
 
 from database_management.historical import deduped_archived
 from database_management.models import ArchivedViolation
-from violations.models import Violation, ViolationItem
+from violations.models import Violation, ViolationDispute, ViolationItem
 
 from .filters import VALID_STATUS
 
@@ -39,7 +39,7 @@ def _local_date(dt):
 
 
 def _active_qs(f):
-    qs = Violation.objects.all()
+    qs = ViolationDispute.with_state(Violation.objects.all())
     if f.date_from:
         qs = qs.filter(date_issued__date__gte=f.date_from)
     if f.date_to:
@@ -60,7 +60,7 @@ def _active_ticket(r):
     snap_name = (r['enforcer_name_snapshot'] or '').strip() if trusted else ''
     snap_badge = (r['enforcer_badge_snapshot'] or '').strip() if trusted else ''
     return {
-        'origin': 'active', 'id': r['id'],
+        'origin': 'active', 'id': r['id'], 'declined': r['dispute_status'] == 'declined',
         'date': _local_date(r['date_issued']),
         'status': r['status'], 'penalty': D(r['penalty_amount']),
         'source': r['source'],
@@ -79,7 +79,7 @@ def _active_ticket(r):
 
 
 _ACTIVE_FIELDS = (
-    'id', 'date_issued', 'status', 'penalty_amount', 'source', 'enforcer_id',
+    'id', 'date_issued', 'status', 'dispute_status', 'penalty_amount', 'source', 'enforcer_id',
     'enforcer__full_name', 'enforcer_name_snapshot', 'enforcer_badge_snapshot',
     'enforcer_snapshot_source', 'location', 'vehicle_type',
     'plate_number', 'violator_name', 'ovr_number',

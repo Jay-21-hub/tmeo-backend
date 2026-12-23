@@ -10,6 +10,7 @@ import {
 } from './issue-ovr/helpers'
 import { filterTypesByVehicle, pruneSelectedIds } from '../../../utils/violationTypeFilter'
 import { hasVehicleDetails, splitViolatorName } from '../../../utils/savedViolator'
+import { isUncertainSubmission, submissionFailureMessage } from './issue-ovr/submissionFeedback'
 import './IssueOVR.css'
 
 /**
@@ -115,12 +116,15 @@ function Stepper({ current, onJump }) {
 export default function IssueOVR({ onSuccess, setPage }) {
   const pageRef = useRef(null)
   const submittingRef = useRef(false)
+  const submissionKeyRef = useRef(null)
 
   const [step, setStep] = useState(1)
   const [form, setForm] = useState(emptyForm)
   const [selectedIds, setSelectedIds] = useState([])
   const [flagged, setFlagged] = useState({})
   const [error, setError] = useState('')
+  const [sessionExpired, setSessionExpired] = useState(false)
+  const [submissionUncertain, setSubmissionUncertain] = useState(false)
   // Set instead of `error` when Submit is pressed with no connection.
   // Issue OVR never queues an offline record itself (Sync Data does) —
   // this just tells the enforcer where to go, without touching what
@@ -325,7 +329,8 @@ export default function IssueOVR({ onSuccess, setPage }) {
   }
 
   const resetForm = () => {
-    setStep(1); setSelectedIds([]); setFlagged({}); setError(''); setOfflineNotice(false); setSearch('')
+    submissionKeyRef.current = null
+    setStep(1); setSelectedIds([]); setFlagged({}); setError(''); setSessionExpired(false); setSubmissionUncertain(false); setOfflineNotice(false); setSearch('')
     setRepeatInfo(null); setNameSuggestions([]); setVehicleSaved(null); setSubmitted(null)
     setForm(emptyForm())
     if (navigator.geolocation) setGps('locating')
@@ -335,7 +340,7 @@ export default function IssueOVR({ onSuccess, setPage }) {
   /* ── submit ── */
   const handleSubmit = async () => {
     if (submittingRef.current) return
-    setError(''); setOfflineNotice(false)
+    setError(''); setSessionExpired(false); setOfflineNotice(false)
 
     const bad = Object.keys(issues)
     if (bad.length) {
@@ -358,16 +363,23 @@ export default function IssueOVR({ onSuccess, setPage }) {
     setSubmitting(true)
     // The recorded date/time is the moment of submission, in Manila time.
     const stamped = { ...form, date_issued: manilaNowIso() }
+    if (!submissionKeyRef.current) {
+      const random = globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`
+      submissionKeyRef.current = `issue_${random}`
+    }
     const snapshot = {
       ovr_number: stamped.ovr_number.trim(), plate_number: stamped.plate_number, location: stamped.location,
       date_issued: stamped.date_issued, violationNames: selectedViolations.map(v => v.name),
     }
 
     try {
-      const res = await api.post('/api/violations/create/', buildOvrFormData(stamped, selectedIds), {
+      const res = await api.post('/api/violations/create/', buildOvrFormData(stamped, selectedIds, submissionKeyRef.current), {
         headers: { 'Content-Type': 'multipart/form-data' },
+        preserveFormOnAuthFailure: true,
       })
       setSubmitted({ data: res.data, snapshot })
+      submissionKeyRef.current = null
+      setSubmissionUncertain(false)
       window.dispatchEvent(new Event('violation-submitted'))
       onSuccess?.(res.data)
     } catch (err) {
@@ -383,12 +395,9 @@ export default function IssueOVR({ onSuccess, setPage }) {
       // A real server-returned error (err.response present, e.g. 400
       // validation, 401, 500) reached TMEO and is a genuine failure, not
       // a connectivity issue — that still shows as a normal error.
-      const isNetworkFailure = !err?.response
-      if (isNetworkFailure) {
-        setOfflineNotice(true)
-      } else {
-        setError(describeApiError(err?.response?.data))
-      }
+      setSessionExpired(err?.response?.status === 401)
+      setSubmissionUncertain(isUncertainSubmission(err))
+      setError(submissionFailureMessage(err) || describeApiError(err?.response?.data))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -426,7 +435,11 @@ export default function IssueOVR({ onSuccess, setPage }) {
 
       {error && (
         <div style={{ marginBottom: 'var(--space-4)' }}>
-          <Alert tone="danger" title="OVR not submitted">{error}</Alert>
+          <Alert tone="danger" title="OVR not submitted">
+            {error}
+            {sessionExpired && <p style={{ margin: '8px 0 0' }}>Sign in in another tab, then return here and retry this OVR.</p>}
+            {sessionExpired && <a className="btn btn-secondary btn-sm" href="/login" target="_blank" rel="noopener noreferrer" style={{ display: 'inline-flex', marginTop: 8 }}>Sign in again</a>}
+          </Alert>
         </div>
       )}
 
@@ -448,6 +461,7 @@ export default function IssueOVR({ onSuccess, setPage }) {
 
       <div className="ovr-layout">
         <div className="ovr-main">
+          <fieldset disabled={submitting || submissionUncertain} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           {step === 1 && (
             <StepDriverVehicle form={form} setForm={setForm} errors={errors}
               repeatInfo={repeatInfo}
@@ -467,6 +481,7 @@ export default function IssueOVR({ onSuccess, setPage }) {
             <StepReview form={form} setForm={setForm} errors={errors}
               selectedViolations={selectedViolations} totalPenalty={totalPenalty} onEdit={jumpTo} />
           )}
+          </fieldset>
 
           <div className="ovr-actions">
             {step === 1

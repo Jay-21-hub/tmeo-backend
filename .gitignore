@@ -4,6 +4,8 @@ venv/
 .venv/
 *.log
 db.sqlite3
+backend/core/local_demo_settings.py
+backend/.local-demo/
 staticfiles/
 media/
 

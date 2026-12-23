@@ -9,7 +9,13 @@ import api from '../../../../services/api'
 import { API } from '../../../../constants'
 
 export const fetchCustodyList = (params, signal) => api.get(API.CUSTODY_LIST, { params, signal })
+export const searchViolations = (search, page) =>
+  api.get(API.CUSTODY_LIST + 'search/', { params: { search, page } })
+export const reviewViolation = (id) => api.get(API.CUSTODY_DETAIL('v' + id) + 'review/')
+export const receiveLicense = (key, meta, fields) =>
+  api.post(API.CUSTODY_DETAIL(key) + 'receive/', { ...base(meta), ...fields })
 export const fetchCustodySummary = (params, signal) => api.get(API.CUSTODY_SUMMARY, { params, signal })
+export const fetchCustodyHistory = (signal, params = {}) => api.get(API.CUSTODY_LIST + 'history/', { signal, params })
 export const fetchCustodyDetail = (key, signal) => api.get(API.CUSTODY_DETAIL(key), { signal })
 export const fetchCustodyTimeline = (key, signal) => api.get(API.CUSTODY_TIMELINE(key), { signal })
 
@@ -29,6 +35,7 @@ export const releaseLicense = (key, meta, f) =>
     claimant_id_last4: f.claimantIdLast4,
     authorization_reference: f.authorizationReference,
     release_remarks: f.releaseRemarks,
+    physical_confirmation: f.physicalConfirmation,
   })
 
 export const verifyDocumentType = (key, meta, f) =>

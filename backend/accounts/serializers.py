@@ -127,7 +127,7 @@ class LoginSerializer(serializers.Serializer):
             )
         if not user.is_active or user.is_separated:
             raise serializers.ValidationError(
-                'Account access restricted.'
+                'Invalid ID number or password.'
             )
         attrs['user'] = user
         return attrs

@@ -39,7 +39,8 @@ def rid():
 
 def release_body(**kw):
     b = {'released_to_name': 'Juan Dela Cruz', 'claimant_id_type': 'passport',
-         'claimant_id_last4': '4567', 'authorization_reference': 'AUTH-001'}
+         'claimant_id_last4': '4567', 'authorization_reference': 'AUTH-001',
+         'physical_confirmation': True}
     b.update(kw)
     return b
 
@@ -288,6 +289,20 @@ class WorkflowTests(CustodyMixin, BaseRoleTestCase):
         c = LicenseCustody.objects.get(violation=v)
         self.assertEqual((c.released_by, c.ready_marked_by), (self.staff, self.staff))
         self.assertEqual(LicenseCustodyEvent.objects.count(), 2)
+
+    def test_release_requires_literal_true_handover(self):
+        v = self.conf()
+        k = f'v{v.id}'
+        self.assertEqual(self.ready(self.staff, k).status_code, 200)
+        for value in (False, 'true', 1, None):
+            self.assertEqual(self.post(self.staff, k, 'release', 1,
+                **release_body(physical_confirmation=value)).status_code, 400)
+        body = release_body()
+        body.pop('physical_confirmation')
+        self.assertEqual(self.post(self.staff, k, 'release', 1, **body).status_code, 400)
+        self.assertEqual(LicenseCustody.objects.get(violation=v).status, 'ready_for_release')
+        self.assertEqual(self.post(self.staff, k, 'release', 1, **release_body()).status_code, 200)
+        self.assertIs(LicenseCustodyEvent.objects.get(operation='release').details['physical_confirmation'], True)
 
     def test_admin_may_also_process(self):
         v = self.conf()

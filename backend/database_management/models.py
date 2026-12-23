@@ -18,11 +18,7 @@ class ArchiveBatch(models.Model):
     active_count_before = models.PositiveIntegerField(default=0)
     archived_count       = models.PositiveIntegerField(default=0)
 
-    # Records that existed in the active table at run time but were left
-    # untouched because their staff processing was still in progress
-    # (pending/processing, or locked for an active Resume session) —
-    # see archive_utils._is_in_progress. They are not lost; they simply
-    # weren't part of this batch and remain eligible for a future one.
+    # Count of active tickets left out because staff processing was still in progress.
     skipped_in_progress_count = models.PositiveIntegerField(default=0)
 
     error_message = models.TextField(blank=True, default='')
@@ -46,11 +42,11 @@ class ArchivedViolation(models.Model):
     # Traceability back to the original (now-deleted) active record.
     original_violation_id = models.PositiveIntegerField(db_index=True)
 
-    # ── Classification (PART 14/15) — always derived from date_issued ────
+    # Year is always taken from the issue date.
     violation_year = models.PositiveIntegerField(db_index=True)
     date_issued    = models.DateTimeField()
 
-    # ── Settlement status is independent of the archive year (PART 16/17) ─
+    # Settlement is stored separately from the archive year.
     settlement_status = models.CharField(
         max_length=20, choices=Settlement.choices, db_index=True,
     )

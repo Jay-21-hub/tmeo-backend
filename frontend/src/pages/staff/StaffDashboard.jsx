@@ -6,6 +6,7 @@ import PendingViolation from './sections/PendingViolation'
 import AssessmentForm from './sections/AssessmentForm'
 import DigitalTickets from './sections/DigitalTickets'
 import ConfiscatedLicenses from '../shared/confiscated-licenses/ConfiscatedLicenses'
+import useCustodyNavigation, { custodyTitles } from '../shared/confiscated-licenses/hooks/useCustodyNavigation'
 import { useToast } from '../../context/useToast'
 import { paymentWorkflow, openAssessment, recoverAssessment, remember, forget, confirmationPointer } from './sections/assessment/assessmentSession'
 import { EmptyState } from '../../components/ui/States'
@@ -13,13 +14,14 @@ import { Construction } from 'lucide-react'
 
 const PAGE_TITLES = {
   dashboard: 'Dashboard', pending: 'Pending Violations', assessment: 'Assessment Form',
-  tickets: 'Digital Tickets', custody: 'Confiscated Licenses',
+  tickets: 'Digital Tickets', ...custodyTitles,
 }
 
 export default function StaffDashboard() {
   const { user, logout, loading, updateUser } = useAuth('staff')
   const toast = useToast()
-  const [page, setPage] = useState('dashboard')
+  const custodyNavigation = useCustodyNavigation('staff')
+  const { page, setPage } = custodyNavigation
   const [selectedViolation, setSelectedViolation] = useState(null)
   const [workflowState, setWorkflowState] = useState(null)
 
@@ -38,15 +40,20 @@ export default function StaffDashboard() {
   }, [actor, loading])
 
   const recoveryError = useEffectEvent(() => toast.danger('Could not resume the assessment. Check Pending Violations before starting another.'))
+  // Check current navigation during startup recovery without initiating a
+  // fresh recovery every time the user changes dashboard sections.
+  const skipRecovery = useEffectEvent(() => Object.hasOwn(custodyTitles, page) && !confirmationPointer(actor))
+  const resumeAssessment = useEffectEvent(() => setPage('assessment'))
   useEffect(() => {
     if (workflow !== true || !actor || loading) return
+    if (skipRecovery()) return
     const seq = navigation.current
     let active = true
     recoverAssessment(actor).then(ticket => {
-      if (!active || !ticket || seq !== navigation.current) return
+      if (!active || !ticket || seq !== navigation.current || skipRecovery()) return
       remember(actor, { id: ticket.id })
       setSelectedViolation(ticket)
-      setPage('assessment')
+      resumeAssessment()
     }).catch(() => {
       if (active && seq === navigation.current) recoveryError()
     })
@@ -88,6 +95,7 @@ export default function StaffDashboard() {
   }
 
   const renderPage = () => {
+    if (Object.hasOwn(custodyTitles, page)) return <ConfiscatedLicenses role="staff" {...custodyNavigation} />
     switch (page) {
       case 'dashboard':
         return <AssessmentDashboard user={user} onProcess={handleProcess} onNavigate={handleSidebarNav} />
@@ -109,14 +117,13 @@ export default function StaffDashboard() {
           />
         )
       case 'tickets': return <DigitalTickets />
-      case 'custody': return <ConfiscatedLicenses role="staff" />
       default:
         return <EmptyState icon={Construction} title={PAGE_TITLES[page] || page} message="This section is under development." />
     }
   }
 
   return (
-    <AppShell role="staff" user={user} onLogout={logout} page={page} onPageChange={handleSidebarNav} pageTitle={PAGE_TITLES[page]} onUserUpdate={updateUser}>
+    <AppShell role="staff" user={user} onLogout={() => { if (!custodyNavigation.guard.current || custodyNavigation.guard.current()) logout() }} page={page} onPageChange={handleSidebarNav} pageTitle={PAGE_TITLES[page]} onUserUpdate={updateUser}>
       {renderPage()}
     </AppShell>
   )

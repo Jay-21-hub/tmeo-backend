@@ -48,7 +48,7 @@ export default function useCustodyAction({ record, call, fields, onSuccess, onSt
       const parsed = parseCustodyError(err, { fields, write: true })
       if (parsed.code === 'idempotency_conflict') tracker.reset()
       busy.current = false
-      if (parsed.stale) {
+      if (parsed.stale && onStale) {
         onStale(parsed)
       } else if (alive.current) {
         setError(parsed)

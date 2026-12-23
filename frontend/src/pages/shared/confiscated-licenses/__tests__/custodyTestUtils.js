@@ -17,7 +17,7 @@ export const detailOf = (o = {}) => ({
   ...o,
 })
 
-export const SUMMARY = { total: 12, confiscated: 7, pending_release: 3, released: 2, legacy_unverified: 1 }
+export const SUMMARY = { total: 12, confiscated: 7, held: 6, reported: 1, pending_release: 3, released: 2, legacy_unverified: 1 }
 
 export const listBody = (results, count = results.length, summary = SUMMARY) => ({
   count, page: 1, page_size: 10, summary, results,

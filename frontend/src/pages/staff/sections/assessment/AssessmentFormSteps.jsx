@@ -7,6 +7,7 @@ import NameSuggestions from '../../../../components/common/NameSuggestions'
 import useVehicleCatalog from '../../../../hooks/useVehicleCatalog'
 import EvidencePhoto from '../../../../components/ui/EvidencePhoto'
 import './assessmentFlow.css'
+import { legalBasisRows } from './legalBasis'
 
 const FIELD_LABELS = {
   full_name: 'Last Name', address: 'Address', license_number: "Driver's License Number",
@@ -207,6 +208,15 @@ function RepeatViolatorNotice({ repeatInfo, onViewTicket, viewingId }) {
                          its number ('Others' also needs a name).
    `statusLocked` = Enforcer OVR whose decision is read-only (Staff still
    completes the document details). */
+function custodySummary(info) {
+  const status = info.status === 'released' ? 'Released' : info.status === 'ready_for_release'
+    ? 'Ready for release' : info.received_at ? 'In custody' : 'Reported confiscation'
+  const receipt = info.received_at
+    ? 'Physical receipt confirmed ' + new Date(info.received_at).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })
+    : 'Physical receipt not recorded'
+  return [status, info.license_number, receipt].filter(Boolean).join(' · ')
+}
+
 function ConfiscationSection({ form, errors, onChange, statusLocked, licenseLocked }) {
   const status = form.license_status
   const confiscated = status === 'confiscated'
@@ -228,14 +238,16 @@ function ConfiscationSection({ form, errors, onChange, statusLocked, licenseLock
 
   return (
     <div className="af-section">
-      <SectionHead icon={FileWarning} title="Confiscation of Documents" sub="Record whether a document was confiscated or only its information was taken." />
+      <SectionHead icon={FileWarning} title="Confiscation of Documents" sub="This report does not confirm physical receipt. Use Receive License in Confiscated Licenses." />
+      {form.custody_info && <p><strong>License custody</strong> · {custodySummary(form.custody_info)}</p>}
+      <fieldset disabled={!!form.custody_info} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <div className="af-grid">
         <div className="af-s6">
           {statusLocked ? (
-            <LockedField id="license_status" label="Confiscation" value={statusLabel} />
+            <LockedField id="license_status" label="Original report" value={statusLabel} />
           ) : (
             <Field label="Confiscation" htmlFor="license_status"
-              helper={confiscated ? "The driver's license is held in TMEO custody." : otherDocs ? 'Only the ID information is recorded. Nothing is held in custody.' : undefined}>
+              helper={confiscated ? "Reported confiscation only." : otherDocs ? 'Only the ID information is recorded.' : undefined}>
               <select id="license_status" className="select" value={status} onChange={e => handleStatus(e.target.value)}>
                 <option value="not_confiscated">Not Confiscated</option>
                 <option value="confiscated">Confiscated</option>
@@ -284,6 +296,7 @@ function ConfiscationSection({ form, errors, onChange, statusLocked, licenseLock
           </div>
         )}
       </div>
+      </fieldset>
     </div>
   )
 }
@@ -798,9 +811,10 @@ export function AssessmentStep4({ acknowledgment, form, violationData, selectedT
               <Row label="Model">{form.vehicle_model}</Row>
             </ReviewBlock>
             <ReviewBlock paid={paid || freezeEdits || !!loading} onEditStep={onEditStep} title="Confiscation of Documents" step={1}>
+              {form.custody_info && <Row label="License custody">{custodySummary(form.custody_info)}</Row>}
               {status === 'confiscated' ? (
                 <>
-                  <Row label="Confiscation">Confiscated (driver&apos;s license held in custody)</Row>
+                  <Row label="Confiscation">Reported confiscation</Row>
                   <Row label="Type of Document">Driver&apos;s License</Row>
                   <Row label="Document Number">{form.license_number}</Row>
                 </>
@@ -818,6 +832,26 @@ export function AssessmentStep4({ acknowledgment, form, violationData, selectedT
               <Row label={imported ? 'Date' : 'Date & Time'}>{(imported ? form.date || '' : `${form.date || ''} ${form.time || ''}`).trim()}</Row>
               <Row label="Location">{form.place_of_violation}</Row>
               <Row label="Violation Type">{selectedTypes.map(v => v.name).join(', ')}</Row>
+              <Row label="Legal Basis">
+                {selectedTypes?.length ? (
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    {selectedTypes.map(type => (
+                      <div key={type.id || type.code || type.name}>
+                        <strong>{type.name}</strong>
+                        <ul style={{ margin: '3px 0 0', paddingLeft: 18 }}>
+                          {legalBasisRows(type).map(row => (
+                            <li key={row.label}>
+                              {row.label}: {row.href
+                                ? <a href={row.href} target="_blank" rel="noreferrer">{row.value}</a>
+                                : row.value}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                ) : 'Not yet specified'}
+              </Row>
             </ReviewBlock>
             <ReviewBlock paid={paid || freezeEdits || !!loading} onEditStep={onEditStep} title="Fine Amount" step={2}>
               <Row label="Fine Amount">{formatCurrency(totalPenalty)}</Row>

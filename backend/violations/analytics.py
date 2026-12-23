@@ -34,6 +34,7 @@ import datetime
 import re
 from decimal import Decimal
 
+from django.db import models
 from django.db.models import (
     Count, DecimalField, F, Func,
     Max, Q, Sum, TextField, Value,
@@ -49,7 +50,7 @@ from accounts.identity import latest_enforcer_snapshots
 from database_management.historical import archived_for_year, deduped_archived
 from database_management.models import ArchivedViolation
 
-from .models import VehicleBrandModel, Violation, ViolationItem, ViolationType
+from .models import VehicleBrandModel, Violation, ViolationDispute, ViolationItem, ViolationType
 
 VALID_VEHICLE_TYPES = [label for _, label in VehicleBrandModel.Category.choices]
 # Real status values come from the model (never hard-coded here).
@@ -115,7 +116,10 @@ def _source_querysets(scope, dup_pks=None):
         x_location=F('location'),
         x_vehicle=F('vehicle_type'),
         x_status=F('status'),
-        x_penalty=F('penalty_amount'),
+        x_penalty=models.Case(
+            models.When(models.Exists(ViolationDispute.objects.filter(
+                violation_id=models.OuterRef('pk'), decision='declined')), then=models.Value(Decimal('0'))),
+            default=F('penalty_amount'), output_field=models.DecimalField()),
         x_license=F('license_number'),
         x_address=F('address'),
         x_enforcer=F('enforcer__full_name'),
@@ -809,7 +813,7 @@ def compute_analytics(params, spec=None):
                         for k in top_rep]
 
     # ---- outstanding aging (OPERATIONAL, active only, ignores period) ----
-    aging_qs = _apply_filters('active', sources[0][1], f, include_time=False).exclude(x_status='paid')
+    aging_qs = _apply_filters('active', sources[0][1], f, include_time=False).exclude(x_status='paid').exclude(disputes__decision='declined')
     kwargs = {}
     for key, _, lo, hi in AGING_BUCKETS:
         q = Q(x_date__date__lte=today - datetime.timedelta(days=lo))
@@ -833,7 +837,7 @@ def compute_analytics(params, spec=None):
                               'count': n, 'amount': a})
     penalty_aging = {
         'as_of': today.isoformat(),
-        'basis': 'days since date_issued, records not yet paid',
+        'basis': 'days since date_issued, unpaid tickets excluding declined violations',
         'scope': 'active (operational) records; pending/processing are never archived; '
                  'the period filter is ignored',
         'buckets': aging_buckets,

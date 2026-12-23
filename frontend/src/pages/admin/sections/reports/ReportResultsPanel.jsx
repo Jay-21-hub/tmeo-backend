@@ -26,7 +26,7 @@ function Cell({ col, row }) {
  */
 export default function ReportResultsPanel({
   phase, reportId, payload, stale, errorMessage, page, rowsPerPage,
-  onSetPage, onSetRowsPerPage, onRetry, onExportPdf,
+  onSetPage, onSetRowsPerPage, onRetry, onExportPdf, onExportSpreadsheet, exporting,
 }) {
   const report = REPORT_TYPES.find(r => r.id === reportId)
 
@@ -76,11 +76,15 @@ export default function ReportResultsPanel({
           </div>
           <span className="badge badge-info" style={{ padding: '3px 10px' }}>{totalRows} {totalRows === 1 ? 'record' : 'records'}</span>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onRetry}><RefreshCw size={13} aria-hidden="true" /> Refresh</button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={onExportPdf} disabled={phase === 'zero' || stale}><Download size={13} aria-hidden="true" /> Export PDF</button>
-        </div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onRetry}><RefreshCw size={13} aria-hidden="true" /> Refresh</button>
       </div>
+
+      <section aria-label="Report export options" style={{ padding: '12px 20px', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--slate-100)', background: 'var(--slate-50)' }}>
+        <span className="text-caption" style={{ fontWeight: 600, marginRight: 4 }}>Download report:</span>
+        <button type="button" className="btn btn-primary btn-sm" onClick={onExportPdf} disabled={phase === 'zero' || stale}><Download size={13} aria-hidden="true" /> PDF</button>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onExportSpreadsheet('xlsx')} disabled={phase === 'zero' || stale || !!exporting} aria-busy={exporting === 'xlsx'}>{exporting === 'xlsx' ? 'Exporting Excel…' : 'Excel (.xlsx)'}</button>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onExportSpreadsheet('csv')} disabled={phase === 'zero' || stale || !!exporting} aria-busy={exporting === 'csv'}>{exporting === 'csv' ? 'Exporting CSV…' : 'CSV'}</button>
+      </section>
 
       {stale && (
         <div style={{ padding: '10px 20px' }}>

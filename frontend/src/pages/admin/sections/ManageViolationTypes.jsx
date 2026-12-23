@@ -86,6 +86,9 @@ const ViolationTypeModal = ({ item, onClose, onSave }) => {
     category: item?.category || 'traffic',
     vehicle_category: item?.vehicle_category || '',
     penalty_amount: item?.penalty_amount || '',
+    legal_reference: item?.legal_reference || '',
+    legal_section: item?.legal_section || '',
+    legal_source_url: item?.legal_source_url || '',
   })
   const [errors, setErrors] = useState({})
   const [saving, setSaving] = useState(false)
@@ -122,6 +125,9 @@ const ViolationTypeModal = ({ item, onClose, onSave }) => {
         category: form.category,
         vehicle_category: form.vehicle_category,
         penalty_amount: form.penalty_amount,
+        legal_reference: form.legal_reference.trim(),
+        legal_section: form.legal_section.trim(),
+        legal_source_url: form.legal_source_url.trim(),
       }
       if (isEdit) await api.patch(`${API.VIOLATION_TYPES}${item.id}/`, payload)
       else await api.post(API.VIOLATION_TYPES, payload)
@@ -180,6 +186,18 @@ const ViolationTypeModal = ({ item, onClose, onSave }) => {
           <VehicleSelect value={form.vehicle_category} onChange={v => set('vehicle_category', v)} />
         </div>
 
+        <div style={{ marginTop: 12, display: 'grid', gap: 10 }}>
+          <Field label="Law or Ordinance Reference" helper="Leave blank if not yet verified.">
+            {id => <TextInput id={id} maxLength={250} value={form.legal_reference} onChange={e => set('legal_reference', e.target.value)} placeholder="Optional" />}
+          </Field>
+          <Field label="Section or Provision">
+            {id => <TextInput id={id} maxLength={250} value={form.legal_section} onChange={e => set('legal_section', e.target.value)} placeholder="Optional" />}
+          </Field>
+          <Field label="Official Source URL" helper="Use an http:// or https:// source.">
+            {id => <TextInput id={id} type="url" maxLength={500} value={form.legal_source_url} onChange={e => set('legal_source_url', e.target.value)} placeholder="Optional" />}
+          </Field>
+        </div>
+
         <div style={{ marginTop: 12 }}>
           <Field label="Description" helper="Brief description of this violation type…">
             {id => <Textarea id={id} rows={3} value={form.description} onChange={e => set('description', e.target.value)} placeholder="Brief description of this violation type…" />}
@@ -205,6 +223,9 @@ const ViolationTypeModal = ({ item, onClose, onSave }) => {
               ['Vehicle Type', VEHICLE_LABEL[form.vehicle_category] || 'Unassigned (all vehicle types)'],
               ['Penalty Amount', `₱${Number(form.penalty_amount).toLocaleString('en-PH', { minimumFractionDigits: 2 })}`],
               ['Description', form.description || '—'],
+              ['Law or Ordinance', form.legal_reference || 'Not yet specified'],
+              ['Section or Provision', form.legal_section || 'Not yet specified'],
+              ['Official Source', form.legal_source_url || 'Not yet specified'],
             ].map(([label, value]) => (
               <div key={label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', background: 'var(--slate-50)', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)' }}>
                 <span className="text-caption" style={{ fontWeight: 500 }}>{label}</span>
@@ -351,8 +372,14 @@ const EditFineModal = ({ item, onClose, onSaved }) => {
 // records keep their penalty snapshots.
 const ViolationTypeViewContent = ({ item, onClose, onSaved }) => {
   const [vehicle, setVehicle] = useState(item.vehicle_category || '')
+  const [legalReference, setLegalReference] = useState(item.legal_reference || '')
+  const [legalSection, setLegalSection] = useState(item.legal_section || '')
+  const [legalSourceUrl, setLegalSourceUrl] = useState(item.legal_source_url || '')
   const [saving, setSaving] = useState(false)
   const dirty = vehicle !== (item.vehicle_category || '')
+    || legalReference !== (item.legal_reference || '')
+    || legalSection !== (item.legal_section || '')
+    || legalSourceUrl !== (item.legal_source_url || '')
 
   const cat = getCat(item.category)
   const name = item.violation_name || item.name || '—'
@@ -364,13 +391,21 @@ const ViolationTypeViewContent = ({ item, onClose, onSaved }) => {
     ['Violation Name', name],
     ['Category', cat.label],
     ['Penalty Amount', fmt(item.penalty_amount)],
+    ['Law or Ordinance', item.legal_reference || 'Not yet specified'],
+    ['Section or Provision', item.legal_section || 'Not yet specified'],
+    ['Official Source', item.legal_source_url || 'Not yet specified'],
     ['Description', item.description || '—'],
   ]
 
   const saveVehicle = async () => {
     setSaving(true)
     try {
-      await api.patch(`${API.VIOLATION_TYPES}${item.id}/`, { vehicle_category: vehicle })
+      await api.patch(`${API.VIOLATION_TYPES}${item.id}/`, {
+        vehicle_category: vehicle,
+        legal_reference: legalReference.trim(),
+        legal_section: legalSection.trim(),
+        legal_source_url: legalSourceUrl.trim(),
+      })
       onSaved(true)
     } catch { onSaved(false) } finally { setSaving(false) }
   }
@@ -382,7 +417,7 @@ const ViolationTypeViewContent = ({ item, onClose, onSaved }) => {
       footer={<>
         <Button variant="secondary" onClick={onClose}>Close</Button>
         <Button onClick={saveVehicle} loading={saving} disabled={!dirty || saving}>
-          {saving ? 'Saving…' : 'Save Vehicle Type'}
+          {saving ? 'Saving…' : 'Save Changes'}
         </Button>
       </>}
     >
@@ -396,6 +431,17 @@ const ViolationTypeViewContent = ({ item, onClose, onSaved }) => {
       </div>
       <div style={{ marginTop: 14 }}>
         <VehicleSelect value={vehicle} onChange={setVehicle} />
+      </div>
+      <div style={{ marginTop: 14, display: 'grid', gap: 10 }}>
+        <Field label="Law or Ordinance Reference">
+          {id => <TextInput id={id} maxLength={250} value={legalReference} onChange={e => setLegalReference(e.target.value)} placeholder="Not yet specified" />}
+        </Field>
+        <Field label="Section or Provision">
+          {id => <TextInput id={id} maxLength={250} value={legalSection} onChange={e => setLegalSection(e.target.value)} placeholder="Optional" />}
+        </Field>
+        <Field label="Official Source URL" helper="Use an http:// or https:// source.">
+          {id => <TextInput id={id} type="url" maxLength={500} value={legalSourceUrl} onChange={e => setLegalSourceUrl(e.target.value)} placeholder="Optional" />}
+        </Field>
       </div>
     </Modal>
   )

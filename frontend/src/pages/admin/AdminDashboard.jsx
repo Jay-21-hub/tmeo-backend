@@ -16,6 +16,7 @@ import Analytics from './sections/Analytics'
 import AuditTrail from './sections/AuditTrail'
 import ArchiveManagement from './sections/ArchiveManagement'
 import ConfiscatedLicenses from '../shared/confiscated-licenses/ConfiscatedLicenses'
+import useCustodyNavigation, { custodyTitles } from '../shared/confiscated-licenses/hooks/useCustodyNavigation'
 import { EmptyState } from '../../components/ui/States'
 import { Construction } from 'lucide-react'
 
@@ -28,17 +29,19 @@ const PAGE_TITLES = {
   vtypes: 'Violation Types',
   vehiclecatalog: 'Vehicle Catalog',
   reports: 'Reports', analytics: 'Analytics', audit: 'Audit Trail', users: 'User Management',
-  archive: 'Archive Management', custody: 'Confiscated Licenses',
+  archive: 'Archive Management', ...custodyTitles,
 }
 
 export default function AdminDashboard() {
   const { user, logout, loading, updateUser } = useAuth('admin')
-  const [page, setPage] = useState('dashboard')
+  const navigation = useCustodyNavigation('admin')
+  const { page, setPage } = navigation
   const [pageParam, setPageParam] = useState(null)
 
   if (!user || loading) return <AppShellLoading role="admin" />
 
   const renderPage = () => {
+    if (Object.hasOwn(custodyTitles, page)) return <ConfiscatedLicenses role="admin" {...navigation} />
     switch (page) {
       case 'dashboard':  return <DashboardHome user={user} setPage={setPage} />
       case 'violations': return <ViolationRecords />
@@ -54,7 +57,6 @@ export default function AdminDashboard() {
       case 'analytics':  return <Analytics scrollTo={pageParam} />
       case 'audit':      return <AuditTrail />
       case 'archive':    return <ArchiveManagement />
-      case 'custody':    return <ConfiscatedLicenses role="admin" />
       default:
         return <EmptyState icon={Construction} title={PAGE_TITLES[page] || page} message="This section is under development." />
     }
@@ -62,7 +64,7 @@ export default function AdminDashboard() {
 
   return (
     <AppShell
-      role="admin" user={user} onLogout={logout}
+      role="admin" user={user} onLogout={() => { if (!navigation.guard.current || navigation.guard.current()) logout() }}
       page={page} onPageChange={(p) => { setPage(p); setPageParam(null) }}
       pageTitle={PAGE_TITLES[page]}
       onNavigate={setPage}

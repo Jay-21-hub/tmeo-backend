@@ -37,16 +37,24 @@ export const DOC_META = {
   [DOC.EXCLUDED]: { label: 'Excluded', tone: 'neutral' },
 }
 
-// Tabs map to the backend `status` filter. `all` sends no status filter and is
-// only offered to Admin (oversight), matching the approved Admin design.
+// The directory separates reports from physical holdings. Staff history
+// can browse all visible states without accessing the global event feed.
 export const TABS = [
-  { key: STATUS.IN_CUSTODY, label: 'In Custody', countKey: 'confiscated', adminOnly: false },
+  { key: 'held', label: 'In Custody', countKey: 'held', adminOnly: false },
   { key: STATUS.READY, label: 'Ready for Release', countKey: 'pending_release', adminOnly: false },
   { key: STATUS.RELEASED, label: 'Released', countKey: 'released', adminOnly: false },
+  { key: 'reported', label: 'Reported only', countKey: 'reported', adminOnly: false },
   { key: 'all', label: 'All Records', countKey: 'total', adminOnly: true },
 ]
 
-export const tabsForRole = (role) => TABS.filter((t) => !t.adminOnly || role === 'admin')
+export const tabsForRole = (role, scope) => TABS.filter(t => {
+  if (scope === 'release') return t.key !== 'all' && t.key !== STATUS.RELEASED
+  return !t.adminOnly || role === 'admin' || scope === 'history'
+})
+
+export const paymentLabel = value => ({
+  paid: 'Paid', pending: 'Unpaid · Pending', processing: 'Unpaid · Processing', unsettled: 'Unpaid · Archived',
+})[value] || 'Not recorded'
 
 // Backend `legacy` filter values: 'only' | 'exclude'
 export const LEGACY_FILTER_OPTIONS = [
@@ -81,8 +89,15 @@ export const LIMITS = {
 
 export const PAGE_SIZE = 10
 
+export const OVERVIEW_METRICS = {
+  receipts: 'Total physical receipts', current: 'In physical custody',
+  ready: 'Ready for Release', released: 'Released Licenses',
+  reported: 'Reported only', legacy: 'Legacy or unverified',
+}
+
 export const DEFAULT_FILTERS = {
-  tab: STATUS.IN_CUSTODY,
+  tab: 'held',
+  payment: '',
   search: '',
   dateFrom: '',
   dateTo: '',
@@ -92,6 +107,7 @@ export const DEFAULT_FILTERS = {
 }
 
 const EVENT_LABELS = {
+  license_received: 'Physical license received',
   marked_ready: 'Marked ready for release',
   released: 'Released',
   document_type_confirmed: "Confirmed as driver's license",
@@ -106,7 +122,7 @@ export const statusLabel = (status) => STATUS_META[status]?.label || status || '
 
 /**
  * Query params for the list endpoint. Only supported params are ever sent:
- * search, status, date_from, date_to, legacy, include_excluded (admin only),
+ * search, status, payment, received_from, received_to, legacy, scope, include_excluded (admin only),
  * page, page_size. `includeStatus:false` builds the params for the summary
  * call, which feeds the tab counts and must not be narrowed by the active tab.
  */
@@ -115,8 +131,11 @@ export function buildListParams(filters, role, { includeStatus = true, paged = t
   const search = (filters.search || '').trim()
   if (search) p.search = search
   if (includeStatus && filters.tab && filters.tab !== 'all') p.status = filters.tab
-  if (filters.dateFrom) p.date_from = filters.dateFrom
-  if (filters.dateTo) p.date_to = filters.dateTo
+  if (filters.dateFrom) p.received_from = filters.dateFrom
+  if (filters.dateTo) p.received_to = filters.dateTo
+  if (filters.payment) p.payment = filters.payment
+  if (filters.scope === 'release') p.scope = 'release'
+  if (role === 'admin' && Object.hasOwn(OVERVIEW_METRICS, filters.metric)) p.metric = filters.metric
   if (filters.legacy === 'only' || filters.legacy === 'exclude') p.legacy = filters.legacy
   if (role === 'admin' && filters.includeExcluded) p.include_excluded = '1'
   if (paged) {
@@ -127,7 +146,7 @@ export function buildListParams(filters, role, { includeStatus = true, paged = t
 }
 
 export const hasActiveFilters = (f) =>
-  !!((f.search || '').trim() || f.dateFrom || f.dateTo || f.legacy || f.includeExcluded)
+  !!((f.search || '').trim() || f.payment || f.dateFrom || f.dateTo || f.legacy || f.includeExcluded || f.metric)
 
 const docOk = (doc) => doc === DOC.NOT_REQUIRED || doc === DOC.CONFIRMED
 
@@ -136,9 +155,7 @@ const docOk = (doc) => doc === DOC.NOT_REQUIRED || doc === DOC.CONFIRMED
  * returned (status, doc_type_status, can_correct). The server stays the
  * authority: every action is re-validated there, including payment.
  *
- * Payment cannot be pre-checked: the Stage B list/detail payload carries no
- * payment field, so "Mark Ready" is offered whenever the custody state allows
- * it and a `payment_required` response is handled in the modal.
+ * Payment is checked again at submission time.
  */
 export function getActionAvailability(record, role) {
   const none = { visible: false, enabled: false, reason: '' }
@@ -175,6 +192,11 @@ export function getActionAvailability(record, role) {
     release = { visible: true, enabled: false, reason: 'License must be marked ready first.' }
   }
 
+  if (record.payment_status && record.payment_status !== 'paid' && status !== STATUS.RELEASED) {
+    const blocked = { visible: true, enabled: false, reason: 'Payment confirmation required.' }
+    if (markReady.enabled) markReady = blocked
+    if (release.enabled) release = blocked
+  }
   const verify = doc === DOC.PENDING
     ? { visible: true, enabled: true, reason: 'For legacy records only.' }
     : {
@@ -189,7 +211,7 @@ export function getActionAvailability(record, role) {
       : { visible: true, enabled: false, reason: 'Archived records cannot be corrected.' }
 
   // Only an Administrator may exclude a record as "not a driver's license".
-  return { markReady, release, verify, correct, canExclude: isAdmin }
+  return { markReady, release, verify, correct, canExclude: isAdmin && !record.receipt && !record.received_at }
 }
 
 /**
@@ -209,6 +231,11 @@ export function describeEventDetails(event) {
     rows.push(['Document verification', `${lab(d.before?.doc_type_status)} → ${lab(d.after?.doc_type_status)}`])
   }
   if (d.released_to_name) rows.push(['Released to', d.released_to_name])
+  if (d.number_from_physical_license) rows.push(['Number source', 'Physical license (missing on ticket)'])
+  if (d.storage_reference) rows.push(['Storage reference', d.storage_reference])
+  if (d.physical_confirmation === true) rows.push(['Physical handover', 'Confirmed'])
+  if (d.release_remarks) rows.push(['Release remarks', d.release_remarks])
+
   if (d.claimant_id_type) {
     const last4 = d.claimant_id_last4 ? ` ••••${d.claimant_id_last4}` : ''
     rows.push(['Claimant ID', `${claimantIdTypeLabel(d.claimant_id_type)}${last4}`])

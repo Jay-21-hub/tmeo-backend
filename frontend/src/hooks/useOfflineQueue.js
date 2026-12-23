@@ -197,8 +197,12 @@ export default function useOfflineQueue() {
             serverViolationId: newViolationId,
           })
           succeeded++
-        } catch {
-          patchItem(report.id, { syncStatus: 'failed' })
+        } catch (error) {
+          const status = error?.response?.status
+          const syncError = status === 400 || status === 409 || status === 422
+            ? 'rejected'
+            : status === 401 ? 'session' : status === 403 ? 'permission' : 'unavailable'
+          patchItem(report.id, { syncStatus: 'failed', syncError })
           failed++
         }
       }
@@ -292,7 +296,15 @@ export default function useOfflineQueue() {
     const me = getCurrentUser()
     const stamped = { ...record, owner_user_id: me.id ?? null }
     const updated = [stamped, ...readQueue()]
-    writeQueue(updated); setRawQueue(updated)
+    try {
+      writeQueue(updated)
+      setRawQueue(updated)
+      return { saved: true }
+    } catch {
+      // Keep the caller's form open and data intact when device storage is
+      // unavailable or full. Never report a queue success in that case.
+      return { saved: false }
+    }
   }, [])
 
   const queuedCount = reports.filter(r => r.syncStatus === 'queued').length

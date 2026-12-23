@@ -19,11 +19,19 @@ from .views import (
 )
 from .views_sse import ViolationSSEView
 from .custody_views import (
+    ReceiveView, ReceivingReviewView, ReceivingSearchView,
     CustodyListView, CustodySummaryView, CustodyDetailView, CustodyTimelineView,
     CustodyHistoryView, MarkReadyView, ReleaseView, VerifyDocumentTypeView, CorrectView,
 )
 
+from .disputes import Disputes, ResolveDispute
+
 urlpatterns = [
+    path('<int:pk>/disputes/', Disputes.as_view(), name='violation-disputes'),
+    path('<int:pk>/disputes/<int:dispute_id>/resolve/', ResolveDispute.as_view(), name='resolve-dispute'),
+    path('confiscated-licenses/search/', ReceivingSearchView.as_view(), name='custody-search'),
+    path('confiscated-licenses/<str:key>/review/', ReceivingReviewView.as_view(), name='custody-review'),
+    path('confiscated-licenses/<str:key>/receive/', ReceiveView.as_view(), name='custody-receive'),
     path('payment-workflow/', PaymentWorkflow.as_view(), name='payment-workflow'),
     path('assessment-preparation/<uuid:request_id>/', PrepareAssessment.as_view(), name='prepare-assessment'),
     path('<int:pk>/acknowledgments/', AcknowledgmentView.as_view(), name='acknowledgments'),

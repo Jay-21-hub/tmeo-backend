@@ -16,7 +16,43 @@ class MarkReadySerializer(_WriteBase):
     pass
 
 
+class SearchSerializer(serializers.Serializer):
+    search = serializers.CharField(min_length=2, max_length=150)
+    page = serializers.IntegerField(min_value=1, max_value=1000000, default=1)
+
+
+class ReceiveSerializer(_WriteBase):
+    review_token = serializers.RegexField(r'^[0-9a-f]{64}$')
+    storage_reference = serializers.CharField(max_length=100)
+    receiving_remarks = serializers.CharField(max_length=1000, required=False, allow_blank=True, default='')
+    physical_confirmation = serializers.BooleanField()
+    missing_license_number = serializers.RegexField(
+        r'^(?=.*[0-9])[A-Za-z0-9]+(?:[ -][A-Za-z0-9]+)*$', min_length=3, max_length=50,
+        required=False, allow_blank=True, default='',
+    )
+
+    def validate(self, attrs):
+        if self.initial_data.get('physical_confirmation') is not True:
+            raise serializers.ValidationError({'physical_confirmation': 'Confirm physical receipt.'})
+        if not isinstance(self.initial_data.get('storage_reference'), str):
+            raise serializers.ValidationError({'storage_reference': 'Enter a storage reference.'})
+        if not isinstance(self.initial_data.get('missing_license_number', ''), str):
+            raise serializers.ValidationError({'missing_license_number': 'Enter the number as printed.'})
+        if set(self.initial_data) - set(self.fields):
+            raise serializers.ValidationError('Only receiving details may be submitted.')
+        return attrs
+
+
 class ReleaseSerializer(_WriteBase):
+    physical_confirmation = serializers.BooleanField()
+
+    def validate(self, attrs):
+        if self.initial_data.get('physical_confirmation') is not True:
+            raise serializers.ValidationError({'physical_confirmation': 'Confirm physical handover of the license.'})
+        if set(self.initial_data) - set(self.fields):
+            raise serializers.ValidationError('Only release details may be submitted.')
+        return attrs
+
     released_to_name = serializers.CharField(max_length=150)
     claimant_id_type = serializers.ChoiceField(choices=LicenseCustody.ClaimantIdType.choices)
     # Last four characters only. A full ID number is rejected by length.

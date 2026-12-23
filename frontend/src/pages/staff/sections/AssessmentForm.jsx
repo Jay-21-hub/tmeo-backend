@@ -8,6 +8,7 @@ import { StepIndicator, AssessmentStep1, AssessmentStep2, AssessmentStep3, Asses
 import AssessmentConfirmModal from './assessment/AssessmentConfirmModal'
 import AssessmentTicketModal from './assessment/AssessmentTicketModal'
 import PaymentSuccessModal from './assessment/PaymentSuccessModal'
+import { paymentErrorMessage } from './assessment/paymentError'
 import AssessmentDirectPrint from './assessment/AssessmentDirectPrint'
 import PrintConfirmModal from '../../../components/print/PrintConfirmModal'
 import useAcknowledgment from './assessment/useAcknowledgment'
@@ -122,6 +123,7 @@ export default function AssessmentForm({ violationData = null, onSuccess, actorI
         full_name: violationData.violator_name || violationData.full_name || '',
         address: violationData.address || '',
         license_number: violationData.license_number || '',
+        custody_info: violationData.custody_info,
         license_status: formStatus,
         confiscated_document_type: formType,
         confiscated_document_name: violationData.confiscated_document_name || '',
@@ -327,12 +329,12 @@ export default function AssessmentForm({ violationData = null, onSuccess, actorI
     if (!f.address.trim()) e.address = 'Required'
     // License Number is no longer globally required. Confiscation rules
     // (mirrored by the backend, which is the real enforcement):
-    //   Confiscated     -> the driver's license is in custody, so its number is required.
+    //   Confiscated     -> a new confiscation report requires a license number.
     //   Other Documents -> a valid ID type and its number are required
     //                      ('Others' also needs a name); nothing enters custody.
-    if (f.license_status === 'confiscated') {
+    if (!f.custody_info && f.license_status === 'confiscated') {
       if (!f.license_number.trim()) e.license_number = "Enter the Driver's License number"
-    } else if (f.license_status === 'other_documents') {
+    } else if (!f.custody_info && f.license_status === 'other_documents') {
       const type = f.confiscated_document_type
       if (!type) e.confiscated_document_type = 'Select the document type'
       else if (type === 'others' && !f.confiscated_document_name.trim()) e.confiscated_document_name = 'Required for Others'
@@ -446,11 +448,11 @@ export default function AssessmentForm({ violationData = null, onSuccess, actorI
 
   const buildEditableFields = () => ({
     violator_name: form.full_name,
-    license_number: form.license_number,
-    license_status: form.license_status,
-    // Confiscation details — the backend validates and clears them when the
-    // record is Not Confiscated.
-    ...buildConfiscationFields(),
+    ...(!form.custody_info && {
+      license_number: form.license_number,
+      license_status: form.license_status,
+      ...buildConfiscationFields(),
+    }),
     plate_number: form.plate_number,
     registration_number: form.registration_number,
     vehicle_use: form.vehicle_use,
@@ -496,7 +498,7 @@ export default function AssessmentForm({ violationData = null, onSuccess, actorI
   // confiscation choice is sent too, so a legacy record shown as
   // 'Other Documents' is saved consistently with its document details.
   const persistConfiscationDetails = (id) => {
-    if (form.license_status === 'not_confiscated') return Promise.resolve()
+    if (form.custody_info || form.license_status === 'not_confiscated') return Promise.resolve()
     const body = { license_status: form.license_status, ...buildConfiscationFields() }
     if (form.license_status === 'confiscated' && !violationData?.license_number) {
       body.license_number = form.license_number
@@ -558,7 +560,7 @@ export default function AssessmentForm({ violationData = null, onSuccess, actorI
     if (isImported) fields = buildImportedFields()
     else if (!original) fields = buildEditableFields()
     else {
-      fields = form.license_status === 'not_confiscated' ? {} : {
+      fields = form.custody_info || form.license_status === 'not_confiscated' ? {} : {
         license_status: form.license_status, ...buildConfiscationFields(),
         ...(!original.license_number && form.license_status === 'confiscated' && { license_number: form.license_number }),
       }
@@ -636,7 +638,7 @@ export default function AssessmentForm({ violationData = null, onSuccess, actorI
       // Retain the replay pointer until staff finishes the paid screen.
     } catch (error) {
       setConfirmModal(null)
-      toast.danger(error.response?.data?.detail || error.response?.data?.error || 'Could not verify the payment result. Retry the same confirmation or reload to recover it. Do not start a new assessment.')
+      toast.danger(paymentErrorMessage(error))
     } finally { confirmationLock.current = false; setLoading(false) }
   }
 
@@ -664,10 +666,8 @@ export default function AssessmentForm({ violationData = null, onSuccess, actorI
       setConfirmModal(null)
       toast.success('Payment confirmed. The violation is now Paid.')
     } catch (err) {
-      const d = err?.response?.data
-      const msg = d?.error || (d ? JSON.stringify(d) : 'Failed to confirm payment.')
       setConfirmModal(null)
-      toast.danger(msg)
+      toast.danger(paymentErrorMessage(err))
     } finally { setLoading(false) }
   }
 

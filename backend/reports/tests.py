@@ -4,6 +4,8 @@ Reports module tests.  Run:  python manage.py test reports --settings=core.test_
 production settings are untouched.)
 """
 import datetime
+import csv
+from io import BytesIO, StringIO
 from decimal import Decimal
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -16,6 +18,7 @@ from violations.models import Violation, ViolationItem, ViolationType
 
 MNL = ZoneInfo('Asia/Manila')
 URL = '/api/reports/generate/'
+EXPORT_URL = '/api/reports/generate/export/'
 
 
 def at(y, m, d, hh=10, mm=0):
@@ -77,6 +80,51 @@ class AccessAndValidationTests(ReportsBase):
     def test_admin_and_staff_allowed(self):
         self.assertEqual(self.get('status', user=self.admin).status_code, 200)
         self.assertEqual(self.get('status', user=self.staff).status_code, 200)
+
+    def test_spreadsheet_exports_reject_unauthorized_users(self):
+        for fmt in ('csv', 'xlsx'):
+            self.client.force_authenticate(self.enf_a)
+            self.assertEqual(self.client.get(f'{EXPORT_URL}{fmt}/', {'type': 'status'}).status_code, 403)
+            self.client.force_authenticate(None)
+            self.assertEqual(self.client.get(f'{EXPORT_URL}{fmt}/', {'type': 'status'}).status_code, 401)
+
+
+class ReportExportTests(ReportsBase):
+    def test_csv_xlsx_match_full_filtered_report_and_escape_formula_text(self):
+        self.viol(at(2026, 5, 5), status='pending', location='=2+2, "Lucena"\nRoad')
+        self.viol(at(2026, 5, 6), status='paid', violator='Filtered out')
+        params = {'type': 'location', 'date_from': '2026-05-01', 'date_to': '2026-05-31', 'status': 'pending'}
+        self.client.force_authenticate(self.admin)
+        expected = self.client.get(URL, params).json()
+
+        csv_res = self.client.get(f'{EXPORT_URL}csv/', params)
+        self.assertEqual(csv_res.status_code, 200)
+        self.assertTrue(csv_res.content.startswith(b'\xef\xbb\xbf'))
+        parsed = list(csv.reader(StringIO(csv_res.content.decode('utf-8-sig'))))
+        self.assertEqual(parsed[0], [c['label'] for c in expected['meta']['columns']])
+        self.assertEqual(len(parsed) - 1, expected['meta']['record_count'])
+        location_row = next(row for row in parsed[1:] if row[0].startswith("'=2+2"))
+        self.assertEqual(location_row[0], "'=2+2, \"Lucena\" Road")
+
+        xlsx_res = self.client.get(f'{EXPORT_URL}xlsx/', params)
+        self.assertEqual(xlsx_res.status_code, 200)
+        from openpyxl import load_workbook
+        ws = load_workbook(BytesIO(xlsx_res.content), data_only=False).active
+        self.assertEqual([cell.value for cell in ws[1]], [c['label'] for c in expected['meta']['columns']])
+        self.assertEqual(ws.max_row, expected['meta']['record_count'] + 1)
+        self.assertEqual(next(ws.cell(r, 1).value for r in range(2, ws.max_row + 1) if str(ws.cell(r, 1).value).startswith("'=2+2")), "'=2+2, \"Lucena\" Road")
+
+    def test_export_uses_report_columns_and_all_rows(self):
+        for i in range(12):
+            self.viol(at(2026, 5, 5 + i), status='pending')
+        params = {'type': 'status'}
+        self.client.force_authenticate(self.admin)
+        report = self.client.get(URL, params).json()
+        res = self.client.get(f'{EXPORT_URL}xlsx/', params)
+        from openpyxl import load_workbook
+        ws = load_workbook(BytesIO(res.content), data_only=True).active
+        self.assertEqual([cell.value for cell in ws[1]], [c['label'] for c in report['meta']['columns']])
+        self.assertEqual(ws.max_row, report['meta']['record_count'] + 1)
 
     def test_invalid_inputs_are_400_not_silent_empty(self):
         for params in ({'type': 'bogus'}, {'type': 'daily'},

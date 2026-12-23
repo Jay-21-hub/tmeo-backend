@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Search, X, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Eye, Send, ShieldCheck } from 'lucide-react'
 import { useToast } from '../../../../context/useToast'
 import { useBreakpoint } from '../../../../hooks/useBreakpoint'
-import { formatDate } from '../../../../utils/helpers'
+import { manilaTime as formatDate } from '../utils/manilaTime'
 import Button from '../../../../components/ui/Button'
 import { EmptyState, ErrorState, LoadingRows } from '../../../../components/ui/States'
 import { TableWrap, TableEmptyRow } from '../../../../components/ui/Table'
@@ -11,7 +11,7 @@ import { fetchCustodyList, fetchCustodySummary } from '../services/custodyApi'
 import { parseCustodyError } from '../utils/custodyErrors'
 import {
   DEFAULT_FILTERS, LEGACY_FILTER_OPTIONS, PAGE_SIZE, STATUS, buildListParams,
-  getActionAvailability, hasActiveFilters, statusLabel, tabsForRole,
+  getActionAvailability, hasActiveFilters, paymentLabel, statusLabel, tabsForRole, OVERVIEW_METRICS,
 } from '../utils/custodyConfig'
 import { CustodyStatusBadge, DocTypeBadge } from './CustodyBadges'
 import { ReleaseModal, VerifyDocumentModal } from './CustodyActionModals'
@@ -20,7 +20,8 @@ import '../ConfiscatedLicenses.css'
 const SEARCH_DEBOUNCE_MS = 350
 
 const EMPTY_COPY = {
-  [STATUS.IN_CUSTODY]: 'No licenses are currently in custody.',
+  held: 'No licenses are currently in custody.',
+  reported: 'No reported confiscations without a recorded receipt.',
   [STATUS.READY]: 'No licenses are ready for release.',
   [STATUS.RELEASED]: 'No licenses have been released yet.',
   all: 'There are no confiscated license records.',
@@ -101,26 +102,34 @@ function RowActions({ row, role, onOpen, onQuick }) {
   )
 }
 
-function StatusCell({ row }) {
+function StatusCell({ row, release }) {
+  const actions = getActionAvailability(row, 'staff')
   return (
     <div className="cl-status-cell">
-      <CustodyStatusBadge status={row.status} />
+      {row.received_at === null && row.status === STATUS.IN_CUSTODY
+        ? <strong>Reported confiscation</strong>
+        : <CustodyStatusBadge status={row.status} />}
+      <span className="cl-muted">{row.received_at ? 'Receipt confirmed' : 'Physical receipt not recorded'}</span>
       <DocTypeBadge docTypeStatus={row.doc_type_status} />
+      {release && <span className="cl-muted">{actions.release.enabled ? 'Eligible for release'
+        : actions.markReady.enabled ? 'Open to mark ready'
+          : row.status === STATUS.READY ? actions.release.reason : actions.markReady.reason}</span>}
     </div>
   )
 }
 
-const showDays = (row) => typeof row.days_held === 'number'
+const showDays = (row) => row.received_at !== null && typeof row.days_held === 'number'
 
 /**
  * Confiscated Licenses — list.
  * `filters` live in the parent so they survive opening a record and coming back.
  */
-export default function CustodyList({ role, filters, onFiltersChange, onOpen }) {
+export default function CustodyList({ role, filters, onFiltersChange, onOpen, guard, onClearMetric }) {
   const toast = useToast()
   const { isMobile } = useBreakpoint()
   const isAdmin = role === 'admin'
-  const tabs = useMemo(() => tabsForRole(role), [role])
+  const release = filters.scope === 'release'
+  const tabs = useMemo(() => tabsForRole(role, filters.scope), [role, filters.scope])
 
   const [searchInput, setSearchInput] = useState(filters.search)
   const [reloadToken, setReloadToken] = useState(0)
@@ -172,7 +181,10 @@ export default function CustodyList({ role, filters, onFiltersChange, onOpen }) 
 
   const reload = useCallback(() => setReloadToken((n) => n + 1), [])
   const closeQuick = useCallback(() => setQuick(null), [])
-  const openQuick = useCallback((type, record) => setQuick({ type, record }), [])
+  const openQuick = useCallback((type, record) => {
+    if (type === 'release' && release) { onOpen(record.key); return }
+    setQuick({ type, record })
+  }, [release, onOpen])
 
   const onQuickSuccess = useCallback((body) => {
     const decision = quick?.type
@@ -191,16 +203,18 @@ export default function CustodyList({ role, filters, onFiltersChange, onOpen }) 
 
   const clearFilters = () => {
     setSearchInput('')
-    onFiltersChange({ ...DEFAULT_FILTERS, tab: filters.tab })
+    if (onClearMetric) { onClearMetric(); return }
+    onFiltersChange({ ...DEFAULT_FILTERS, tab: filters.tab, scope: filters.scope })
   }
 
   const dateRangeInvalid = !!(filters.dateFrom && filters.dateTo && filters.dateFrom > filters.dateTo)
   const panelId = 'cl-list-panel'
   const filtersActive = hasActiveFilters(filters)
-  const cols = isAdmin ? 7 : 6
+  const cols = isAdmin ? 9 : 8
 
   return (
     <div className="cl-list">
+      {filters.metric && <div className="cl-controls"><strong>Overview filter: {OVERVIEW_METRICS[filters.metric]}</strong><Button variant="secondary" size="sm" onClick={onClearMetric}>Remove overview filter</Button></div>}
       <StatusTabs
         tabs={tabs} active={filters.tab} counts={result.summary} panelId={panelId}
         onChange={(tab) => onFiltersChange({ tab, page: 1 })}
@@ -213,8 +227,8 @@ export default function CustodyList({ role, filters, onFiltersChange, onOpen }) 
         <div className="search-input-wrap">
           <Search size={15} className="search-input-icon" aria-hidden="true" />
           <TextInput
-            type="search" aria-label="Search by license number, name, or OVR number"
-            placeholder="Search license no., name, or OVR no."
+            type="search" maxLength={150} aria-label="Search by license number, name, or OVR number"
+            placeholder="License, name, OVR, reference or storage"
             value={searchInput} onChange={(e) => setSearchInput(e.target.value)} autoComplete="off"
           />
           {searchInput && (
@@ -229,15 +243,21 @@ export default function CustodyList({ role, filters, onFiltersChange, onOpen }) 
         >
           {LEGACY_FILTER_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </Select>
+        <Select aria-label="Payment status" className="cl-filter-control" value={filters.payment}
+          onChange={e => onFiltersChange({ payment: e.target.value, page: 1 })}>
+          <option value="">All payment statuses</option>
+          <option value="paid">Paid</option>
+          <option value="unpaid">Unpaid</option>
+        </Select>
         <label className="cl-date">
-          <span>Confiscated from</span>
+          <span>Received from</span>
           <TextInput type="date" value={filters.dateFrom} max={filters.dateTo || undefined} onChange={(e) => onFiltersChange({ dateFrom: e.target.value, page: 1 })} />
         </label>
         <label className="cl-date">
           <span>to</span>
           <TextInput type="date" value={filters.dateTo} min={filters.dateFrom || undefined} onChange={(e) => onFiltersChange({ dateTo: e.target.value, page: 1 })} />
         </label>
-        {isAdmin && (
+        {isAdmin && !release && (
           <label className="cl-check">
             <input type="checkbox" checked={filters.includeExcluded} onChange={(e) => onFiltersChange({ includeExcluded: e.target.checked, page: 1 })} />
             <span>Include excluded records</span>
@@ -266,15 +286,19 @@ export default function CustodyList({ role, filters, onFiltersChange, onOpen }) 
               />
             )}
             {rows.map((row) => (
-              <article key={row.key} className="cl-card" aria-label={`License ${row.license_number}, ${statusLabel(row.status)}`}>
+              <article key={row.key} className="cl-card" aria-label={`License ${row.license_number}, ${!row.received_at && row.status === STATUS.IN_CUSTODY ? 'Reported' : statusLabel(row.status)}`}>
                 <header className="cl-card-head">
-                  <span className="mono cl-card-license">{row.license_number}</span>
-                  <StatusCell row={row} />
+                  <span className="mono cl-card-license">{row.license_number || 'Not recorded'}</span>
+                  <StatusCell row={row} release={release} />
                 </header>
                 <dl className="cl-card-meta">
                   <div><dt>Driver</dt><dd>{row.owner_name}</dd></div>
                   <div><dt>OVR no.</dt><dd>{row.ticket_number || '—'}</dd></div>
-                  <div><dt>Confiscated</dt><dd>{formatDate(row.date_confiscated)}</dd></div>
+                  <div><dt>Reference</dt><dd>{row.custody_id ? 'LC-' + row.custody_id : 'Not recorded'}</dd></div>
+                  <div><dt>Received</dt><dd>{row.received_at ? formatDate(row.received_at) : 'Not recorded'}</dd></div>
+                  <div><dt>Received by</dt><dd>{row.received_by || 'Not recorded'}</dd></div>
+                  <div><dt>Storage</dt><dd>{row.storage_reference || 'Not recorded'}</dd></div>
+                  <div><dt>Payment</dt><dd>{paymentLabel(row.payment_status)}</dd></div>
                   {showDays(row) && <div><dt>Days held</dt><dd>{row.days_held}</dd></div>}
                 </dl>
                 <RowActions row={row} role={role} onOpen={onOpen} onQuick={openQuick} />
@@ -287,11 +311,13 @@ export default function CustodyList({ role, filters, onFiltersChange, onOpen }) 
               <caption className="sr-only">Confiscated driver&rsquo;s licenses</caption>
               <thead>
                 <tr>
-                  <th scope="col">License Number</th>
+                  <th scope="col">License / Reference</th>
                   <th scope="col">Driver Name</th>
                   <th scope="col">OVR No.</th>
-                  <th scope="col">Date Confiscated</th>
-                  <th scope="col">Status</th>
+                  <th scope="col">Received / Personnel</th>
+                  <th scope="col">Storage</th>
+                  <th scope="col">Payment</th>
+                  <th scope="col">Custody status</th>
                   {isAdmin && <th scope="col" title="Informational only — not an overdue indicator">Days Held</th>}
                   <th scope="col"><span className="sr-only">Actions</span></th>
                 </tr>
@@ -301,11 +327,15 @@ export default function CustodyList({ role, filters, onFiltersChange, onOpen }) 
                   <TableEmptyRow colSpan={cols} message={filtersActive ? 'No records match your search or filters.' : EMPTY_COPY[filters.tab]} />
                 ) : rows.map((row) => (
                   <tr key={row.key}>
-                    <td className="mono">{row.license_number}</td>
+                    <td><span className="mono">{row.license_number || 'Not recorded'}</span>
+                      <div className="cl-muted">{row.custody_id ? 'LC-' + row.custody_id : 'Not recorded'}</div></td>
                     <td>{row.owner_name}</td>
                     <td>{row.ticket_number || '—'}</td>
-                    <td>{formatDate(row.date_confiscated)}</td>
-                    <td><StatusCell row={row} /></td>
+                    <td>{row.received_at ? formatDate(row.received_at) : 'Not recorded'}
+                      <div className="cl-muted">{row.received_by || 'Not recorded'}</div></td>
+                    <td>{row.storage_reference || 'Not recorded'}</td>
+                    <td>{paymentLabel(row.payment_status)}</td>
+                    <td><StatusCell row={row} release={release} /></td>
                     {isAdmin && <td>{showDays(row) ? row.days_held : '—'}</td>}
                     <td><RowActions row={row} role={role} onOpen={onOpen} onQuick={openQuick} /></td>
                   </tr>
@@ -323,10 +353,10 @@ export default function CustodyList({ role, filters, onFiltersChange, onOpen }) 
       </div>
 
       {quick?.type === 'release' && (
-        <ReleaseModal record={quick.record} onClose={closeQuick} onSuccess={onQuickSuccess} onStale={onQuickStale} />
+        <ReleaseModal guard={guard} record={quick.record} onClose={closeQuick} onSuccess={onQuickSuccess} onStale={onQuickStale} />
       )}
       {quick?.type === 'verify' && (
-        <VerifyDocumentModal record={quick.record} canExclude={isAdmin} onClose={closeQuick} onSuccess={onQuickSuccess} onStale={onQuickStale} />
+        <VerifyDocumentModal record={quick.record} canExclude={isAdmin && !quick.record.received_at} onClose={closeQuick} onSuccess={onQuickSuccess} onStale={onQuickStale} />
       )}
     </div>
   )
